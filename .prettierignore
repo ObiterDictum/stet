@@ -1,0 +1,32 @@
+# Build / generated outputs
+dist/
+build/
+out/
+release/
+.next/
+.turbo/
+.nuxt/
+.output/
+coverage/
+
+# Generated source — owned by a codegen step, not authors.
+**/*.gen.ts
+**/*.gen.tsx
+
+# Lockfiles — machine-edited, not hand-formatted.
+bun.lock
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+
+# Fixture corpora and binary test data — content is data, not prose.
+data/
+
+# Machine-local tooling scratch (also in .gitignore).
+.agent/
+.claude/
+.cursor/
+.code-review/
+.code-review.json
+.pi-lens/
+.pi-subagents/
