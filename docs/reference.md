@@ -41,6 +41,12 @@ still bridge to Scribo packages; packaging changes are handled separately.
   trail.
 - **Version anchors and evidence links.** An anchor binds a document version,
   its `contentHash`, and an optional locator to immutable content.
+- **History receipts.** A portable receipt binds a version to a running SHA-256
+  digest of the version metadata chain from the root through that version, so
+  rewriting earlier history consistently is detectable.
+- **Milestones and final versions.** Named, append-only markers attach to
+  document versions. Marking the latest version final locks tracker saves and
+  restores for that document.
 - **Explicit refuse-over-guess semantics.** Invalid lineage, package failures,
   integrity failures, stale writes, ambiguous identities, and unsupported
   constructs produce typed refusals or explicit unresolved markers.
@@ -87,6 +93,13 @@ database dependencies:
   `parentVersionId`, `contentHash`, `authorId`, `authorName`, `createdAt`,
   `reason`, optional `lineage`, optional `documentId`, optional
   `versionNumber`, and optional `restoredFromVersionId`.
+- `HistoryReceipt` / `historyReceiptSchema` — strict receipt shape `version`
+  (`1`), `documentId`, `versionId`, 1-based `versionCount`, `contentHash`,
+  `historyDigest`, and offset-aware ISO `issuedAt`.
+- `Milestone` / `milestoneSchema` — strict milestone shape `id`, `documentId`,
+  `versionId`, trimmed 1–120 character `label`, nullable `note` of at most 2000
+  characters, `final`, `authorId`, `authorName`, `createdAt`, and embedded
+  `receipt`.
 - `TrackerRefusalCode` / `trackerRefusalCodeSchema` — closed refusal code union.
 - `TrackerRefusal` / `trackerRefusalSchema` — `code`, non-empty `message`, and
   optional `versionId`, `partName`, `paragraphId`, and `detail`.
@@ -160,6 +173,15 @@ top-level exports, grouped by module, are:
 - `errors.ts` — `TrackerRefusalError`, `isTrackerRefusalError`,
   `toTrackerRefusalError`, `asTrackerRefusalError`, and the
   `TrackerRefusalContext` type.
+- `canonical-json.ts` — `canonicalJson`, a deterministic JSON serialiser with
+  object keys sorted recursively and no whitespace.
+- `receipts.ts` — `HISTORY_DIGEST_DOMAIN`, `historyDigestEntry`,
+  `chainHistoryDigest`, `computeHistoryDigest`, `parseHistoryReceipt`,
+  `verifyReceiptAgainstVersions`, and the types `HistoryDigestEntry`,
+  `HistoryDigest`, `HistoryReceiptShapeResult`, and
+  `HistoryReceiptCheckResult`.
+- `milestones.ts` — the append-only `MilestoneStore` interface and
+  `createInMemoryMilestoneStore`.
 - `chain.ts` — `sha256Hex`, `verifySnapshotIntegrity`, `verifyVersionChain`,
   `assertValidVersionChain`, `getVersionAncestry`, and `VersionChainReport`.
 - `compare.ts` — `compareDocuments`, `compareVersionSnapshots`, and the types
@@ -175,7 +197,8 @@ top-level exports, grouped by module, are:
   `CreateEvidenceLinkInput`.
 - `tracker.ts` — `createHistoryTracker` and the types `HistoryListing`,
   `HistoryTrackerOptions`, `SaveTrackedVersionInput`,
-  `RestoreTrackedVersionInput`, `RestoreResult`, and `DocumentHistoryTracker`.
+  `RestoreTrackedVersionInput`, `RestoreResult`, `AddMilestoneInput`,
+  `HistoryReceiptVerificationResult`, and `DocumentHistoryTracker`.
 - `formats/docx` — `toTrackedDocument`, `docxFormat`,
   `compareOoxmlDocuments`, `verifyOoxmlAnchorLocator`, and `isOoxmlError`.
 - `formats/markdown` — `markdownFormat` and `parseMarkdown`.
@@ -190,8 +213,9 @@ Persistence-backed operations, document format reading, snapshot parsing,
 asynchronous.
 
 `createHistoryTracker(store: VersionStore, options?)` accepts optional
-`{ format?: DocumentFormat }` and returns a `DocumentHistoryTracker`. A Scribo
-`DocumentPersistenceAdapter` can be passed directly as the store because
+`{ format?: DocumentFormat, milestones?: MilestoneStore, now?: () => string,
+nextMilestoneId?: () => string }` and returns a `DocumentHistoryTracker`. A
+Scribo `DocumentPersistenceAdapter` can be passed directly as the store because
 `VersionStore` is structurally compatible:
 
 ```ts
@@ -235,15 +259,27 @@ interface DocumentHistoryTracker {
     anchor: VersionAnchor,
     options?: { readonly documentId?: string },
   ): Promise<AnchorVerificationResult>
+  getHistoryReceipt(
+    documentId: string,
+    versionId?: string,
+  ): Promise<HistoryReceipt>
+  verifyHistoryReceipt(
+    receipt: HistoryReceipt,
+  ): Promise<HistoryReceiptVerificationResult>
+  addMilestone(input: AddMilestoneInput): Promise<Milestone>
+  listMilestones(documentId: string): Promise<readonly Milestone[]>
 }
 ```
 
 `HistoryListing` contains `documentId`, ordered `versions`, `rootVersionId`,
-`latestVersionId`, `isValid`, `issues`, and `report`. For an existing document,
-`listHistory` returns an invalid report instead of throwing on chain issues;
-methods that require a valid chain (`getAncestry`, `loadVerifiedVersion`,
-`restoreVersion`, `compareVersions`, `blameVersion`) throw the first chain issue
-as a `TrackerRefusalError`.
+`latestVersionId`, `isValid`, `issues`, `report`, and `milestones`. For an
+existing document, `listHistory` returns an invalid report instead of throwing
+on chain issues; methods that require a valid chain (`getAncestry`,
+`loadVerifiedVersion`, `restoreVersion`, `compareVersions`, `blameVersion`)
+throw the first chain issue as a `TrackerRefusalError`. `milestones` is empty
+when no milestone store is configured. When a milestone store is configured,
+`listHistory` verifies each milestone's embedded receipt; a failure adds a
+`history_rewritten` issue and makes `isValid` false without throwing.
 
 `SaveTrackedVersionInput` contains `documentId`, `baseVersionId`, `bytes`,
 `reason`, optional `lineage`, `authorId`, and `authorName`.
@@ -260,13 +296,15 @@ peer dependency of `@scribo/tracker`, and the main `@scribo/tracker` entry does
 not import React.
 
 - `HistoryTrackerController` exposes `getState`, `subscribe`, `refresh`,
-  `compare`, `loadBlame`, `restore`, `verifyAnchor`, and `clearError`.
+  `compare`, `loadBlame`, `restore`, `verifyAnchor`, `addMilestone`,
+  `getReceipt`, `verifyReceipt`, and `clearError`.
 - `HistoryTrackerState` holds `status` (`idle`, `loading`, `ready`, or `error`),
-  `history`, `comparison`, `blame`, and `error`.
+  `history`, `comparison`, `blame`, `milestones` (from the latest history
+  listing), and `error`.
 - Each operation kind has its own sequence counter so concurrent operations
   never cancel each other. Superseded same-kind responses do not overwrite newer
   state.
-- Once `restore` commits, a newer concurrent operation cannot make it return
+- Once `restore` succeeds, a newer concurrent operation cannot make it return
   null. Only the follow-up history reload is guarded against a newer `refresh`
   so stale history never overwrites newer state.
 - Expected tracker, persistence, and OOXML errors are normalised into
@@ -733,7 +771,128 @@ binding, displaying, or exporting evidence, and create a new anchor and link
 when re-running a check on new content. Evidence attached to one version does
 not automatically apply to later versions.
 
-## 8. Explicit Refusal and Error Semantics
+## 8. History Receipts
+
+A history receipt is a portable, self-contained proof of a document's history
+up to one version. A host can email it, attach it to a signed document, or
+print it; later verification against the store detects whether earlier history
+was rewritten.
+
+`HistoryReceipt` is a strict object with `version: 1`, `documentId`,
+`versionId`, 1-based `versionCount` (the position of `versionId` in the chain),
+`contentHash`, `historyDigest`, and offset-aware ISO `issuedAt`.
+
+### Digest algorithm
+
+For the ordered, verified chain `entry_0 .. entry_n` from root to version:
+
+- `digest_0 = sha256Hex(utf8("document-history-v1\n" + canonicalJson(entry_0)))`
+- `digest_i = sha256Hex(utf8(digest_{i-1} + "\n" + canonicalJson(entry_i)))`
+
+Each `entry` is:
+
+```
+{
+  versionId,
+  parentVersionId,
+  contentHash,
+  authorId,
+  authorName,
+  createdAt,
+  reason,
+  restoredFromVersionId, // omitted when absent
+  lineage                // omitted when absent
+}
+```
+
+`canonicalJson` serialises JSON with object keys sorted recursively and no
+whitespace; `undefined` object values are omitted. `sha256Hex` produces a
+lowercase hexadecimal SHA-256 digest. The running digest at a version covers
+only the entries from the root through that version, so a receipt for an
+earlier version remains valid after later versions are appended.
+
+### Tracker API
+
+- `tracker.getHistoryReceipt(documentId, versionId?)` returns a receipt for the
+  named version or the latest version. It verifies the chain and the target
+  snapshot's bytes against `contentHash` before issuing the receipt. Chain and
+  integrity failures refuse with existing codes such as `invalid_lineage`,
+  `version_not_found`, or `integrity_mismatch`.
+- `tracker.verifyHistoryReceipt(receipt)` returns `{ valid: true }` or
+  `{ valid: false, refusal }`. It validates the receipt shape
+  (`invalid_receipt`), loads current version metadata (`document_not_found` or
+  `version_not_found` when missing), and recomputes the digest at
+  `receipt.versionId`. A mismatch in `versionCount`, `contentHash`, or
+  `historyDigest` returns `history_rewritten` with the receipt version ID. It
+  then re-hashes the stored bytes of every version from the root through
+  `receipt.versionId`; bytes that no longer match their recorded hash return
+  `integrity_mismatch` for that version. Expected failures are returned as refusals rather than thrown.
+
+### What receipts do and do not prove
+
+A valid receipt shows that the metadata chain from the root through the
+receipt's version still matches the digest recorded when the receipt was
+issued. Because each entry includes `contentHash`, a consistent rewrite of an
+earlier version's bytes and recorded hash is detected as `history_rewritten`,
+not just a bytes-versus-hash mismatch.
+
+A receipt does not prove that a document's content is legally correct, that
+authors are truthful, or that no versions were appended after the receipt's
+version. Verification re-hashes every stored snapshot up to the receipt's
+version, so a swapped file whose recorded hash was left unchanged is reported as
+`integrity_mismatch`. Rewriting storage consistently does not change an already
+issued receipt, so verifying that receipt detects the rewrite unless the
+externally held receipt itself is replaced.
+
+## 9. Milestones and Final Versions
+
+A milestone is a named, append-only marker on a document version. The host
+supplies a `MilestoneStore`; when none is configured, `addMilestone` and
+`listMilestones` refuse with `milestones_unavailable`.
+
+`MilestoneStore` has only `listMilestones(documentId)` and
+`addMilestone(milestone)`; there is no update or delete. Milestones are listed
+in insertion order. `createInMemoryMilestoneStore()` stores and returns
+defensive copies.
+
+`Milestone` is a strict object with `id`, `documentId`, `versionId`, trimmed
+`label` of 1–120 characters, nullable `note` of at most 2000 characters,
+`final`, `authorId`, `authorName`, `createdAt`, and an embedded `receipt`
+captured for its version when the milestone is recorded.
+
+### `addMilestone` rules
+
+`addMilestone({ documentId, versionId?, label, note?, final?, authorId?,
+authorName? })` defaults `versionId` to the latest version and records the
+receipt at that version. Default author metadata uses `local-user` as
+`authorId` and `Local user` as `authorName`; the tracker's `now` and
+`nextMilestoneId` options supply timestamps and identifiers.
+
+Each rule refuses with a typed code:
+
+- empty or overlong label, or note over 2000 characters → `invalid_milestone`;
+- label already used on the document, compared case-insensitively after
+  trimming → `milestone_conflict`;
+- `final: true` targeting any version other than the latest →
+  `invalid_milestone`;
+- a second final milestone, or any milestone after a final milestone exists →
+  `document_final`;
+- unknown version → `version_not_found`;
+- no milestone store configured → `milestones_unavailable`.
+
+### Final lock scope
+
+Once a final milestone exists for a document, the tracker's `saveVersion` and
+`restoreVersion` refuse with `document_final` before writing to the version
+store. Reading history, loading verified versions, comparing, blaming, listing
+milestones, and issuing or verifying receipts remain available.
+
+The lock is enforced by the tracker, not by the storage layer. Writes that
+bypass the tracker and go directly to storage are not prevented, but changes to
+history up to a milestone's version are detected when the embedded receipt is
+verified or when `listHistory` checks milestone receipts (`history_rewritten`).
+
+## 10. Explicit Refusal and Error Semantics
 
 `TrackerRefusal` contains a `TrackerRefusalCode`, non-empty `message`, and
 optional `versionId`, `partName`, `paragraphId`, and `detail`. Messages identify
@@ -768,6 +927,16 @@ optional message and context.
 - `anchor_mismatch` — anchor document, version, hash, or metadata disagrees with
   the verified history.
 - `version_id_conflict` — a version ID is duplicated or reused.
+- `history_rewritten` — history metadata up to a receipt's version no longer
+  matches the recorded history digest, position, or content hash.
+- `invalid_receipt` — a history receipt is malformed.
+- `invalid_milestone` — a milestone label, note, author metadata, or final
+  target is invalid.
+- `milestone_conflict` — a milestone label is already used on the document.
+- `document_final` — the document already has a final milestone, or a change
+  was requested after one was recorded.
+- `milestones_unavailable` — a milestone operation was called on a tracker
+  without a `MilestoneStore`.
 
 Error normalisation:
 
@@ -785,7 +954,7 @@ Unexpected runtime or transport errors are not disguised as
 success path that omits unknown content, ignores a hash mismatch, discards a
 stale write, or assigns an uncertain author.
 
-## 9. Host Integration Boundary
+## 11. Host Integration Boundary
 
 Scribo remains headless and stateless. The host owns:
 

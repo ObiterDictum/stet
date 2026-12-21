@@ -51,6 +51,18 @@ function defaultMessage(code: TrackerRefusalCode): string {
       return 'The version anchor does not match the saved document history.'
     case 'version_id_conflict':
       return 'A document version identifier appears more than once.'
+    case 'history_rewritten':
+      return 'The document history does not match the recorded receipt.'
+    case 'invalid_receipt':
+      return 'The history receipt is malformed.'
+    case 'invalid_milestone':
+      return 'The milestone is invalid.'
+    case 'milestone_conflict':
+      return 'A milestone with the same label already exists for the document.'
+    case 'document_final':
+      return 'The document has a final version and cannot accept further changes.'
+    case 'milestones_unavailable':
+      return 'Milestone support is not configured for this tracker.'
   }
 }
 

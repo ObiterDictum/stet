@@ -5,12 +5,19 @@ import type { BlameOptions, DocumentBlame } from '../blame'
 import type { CompareVersionsOptions, VersionComparison } from '../compare'
 import { isTrackerRefusalError, toTrackerRefusalError } from '../errors'
 import { isOoxmlError } from '../formats/docx/ooxml-error'
-import type { TrackerRefusal, VersionAnchor } from '../schema'
+import type {
+  TrackerRefusal,
+  HistoryReceipt,
+  Milestone,
+  VersionAnchor,
+} from '../schema'
 import { isVersionStoreErrorLike, type VersionStore } from '../storage'
 import {
   createHistoryTracker,
+  type AddMilestoneInput,
   type DocumentHistoryTracker,
   type HistoryListing,
+  type HistoryReceiptVerificationResult,
   type RestoreResult,
   type RestoreTrackedVersionInput,
 } from '../tracker'
@@ -22,10 +29,13 @@ export interface HistoryTrackerState {
   readonly history: HistoryListing | null
   readonly comparison: VersionComparison | null
   readonly blame: DocumentBlame | null
+  readonly milestones: readonly Milestone[]
   readonly error: TrackerRefusal | null
 }
 
 export type RestoreHistoryInput = Omit<RestoreTrackedVersionInput, 'documentId'>
+
+export type AddMilestoneHistoryInput = Omit<AddMilestoneInput, 'documentId'>
 
 export interface HistoryTrackerController {
   getState(): HistoryTrackerState
@@ -45,6 +55,11 @@ export interface HistoryTrackerController {
     anchor: VersionAnchor,
     options?: { readonly documentId?: string },
   ): Promise<AnchorVerificationResult | null>
+  addMilestone(input: AddMilestoneHistoryInput): Promise<Milestone | null>
+  getReceipt(versionId?: string): Promise<HistoryReceipt | null>
+  verifyReceipt(
+    receipt: HistoryReceipt,
+  ): Promise<HistoryReceiptVerificationResult | null>
   clearError(): void
 }
 
@@ -85,6 +100,7 @@ export function createHistoryTrackerController({
     history: null,
     comparison: null,
     blame: null,
+    milestones: [],
     error: null,
   }
   const listeners = new Set<() => void>()
@@ -93,6 +109,9 @@ export function createHistoryTrackerController({
   let blameSeq = 0
   let restoreSeq = 0
   let anchorSeq = 0
+  let milestoneSeq = 0
+  let receiptSeq = 0
+  let verifyReceiptSeq = 0
 
   function setState(next: HistoryTrackerState) {
     state = next
@@ -127,7 +146,13 @@ export function createHistoryTrackerController({
     try {
       const history = await tracker.listHistory(documentId)
       if (token !== refreshSeq) return null
-      setState({ ...state, status: 'ready', history, error: null })
+      setState({
+        ...state,
+        status: 'ready',
+        history,
+        milestones: history.milestones,
+        error: null,
+      })
       return history
     } catch (error) {
       recordError(token === refreshSeq, error)
@@ -199,7 +224,13 @@ export function createHistoryTrackerController({
     try {
       const history = await tracker.listHistory(documentId)
       if (token === restoreSeq && refreshSeq === refreshToken) {
-        setState({ ...state, status: 'ready', history, error: null })
+        setState({
+          ...state,
+          status: 'ready',
+          history,
+          milestones: history.milestones,
+          error: null,
+        })
       }
     } catch (error) {
       recordError(token === restoreSeq && refreshSeq === refreshToken, error)
@@ -221,6 +252,73 @@ export function createHistoryTrackerController({
       return result
     } catch (error) {
       recordError(token === anchorSeq, error)
+      return null
+    }
+  }
+
+  async function addMilestone(
+    input: AddMilestoneHistoryInput,
+  ): Promise<Milestone | null> {
+    milestoneSeq += 1
+    const token = milestoneSeq
+    beginLoading()
+    let milestone: Milestone
+    try {
+      milestone = await tracker.addMilestone({ ...input, documentId })
+    } catch (error) {
+      recordError(token === milestoneSeq, error)
+      return null
+    }
+
+    if (token !== milestoneSeq) return milestone
+    const refreshToken = refreshSeq
+    try {
+      const history = await tracker.listHistory(documentId)
+      if (token === milestoneSeq && refreshSeq === refreshToken) {
+        setState({
+          ...state,
+          status: 'ready',
+          history,
+          milestones: history.milestones,
+          error: null,
+        })
+      }
+    } catch (error) {
+      recordError(token === milestoneSeq && refreshSeq === refreshToken, error)
+    }
+    return milestone
+  }
+
+  async function getReceipt(
+    versionId?: string,
+  ): Promise<HistoryReceipt | null> {
+    receiptSeq += 1
+    const token = receiptSeq
+    beginLoading()
+    try {
+      const receipt = await tracker.getHistoryReceipt(documentId, versionId)
+      if (token !== receiptSeq) return null
+      setState({ ...state, status: 'ready', error: null })
+      return receipt
+    } catch (error) {
+      recordError(token === receiptSeq, error)
+      return null
+    }
+  }
+
+  async function verifyReceipt(
+    receipt: HistoryReceipt,
+  ): Promise<HistoryReceiptVerificationResult | null> {
+    verifyReceiptSeq += 1
+    const token = verifyReceiptSeq
+    beginLoading()
+    try {
+      const result = await tracker.verifyHistoryReceipt(receipt)
+      if (token !== verifyReceiptSeq) return null
+      setState({ ...state, status: 'ready', error: null })
+      return result
+    } catch (error) {
+      recordError(token === verifyReceiptSeq, error)
       return null
     }
   }
@@ -249,6 +347,9 @@ export function createHistoryTrackerController({
     loadBlame,
     restore,
     verifyAnchor,
+    addMilestone,
+    getReceipt,
+    verifyReceipt,
     clearError,
   }
 }
@@ -277,6 +378,11 @@ export interface UseHistoryTrackerResult extends HistoryTrackerState {
     anchor: VersionAnchor,
     options?: { readonly documentId?: string },
   ): Promise<AnchorVerificationResult | null>
+  addMilestone(input: AddMilestoneHistoryInput): Promise<Milestone | null>
+  getReceipt(versionId?: string): Promise<HistoryReceipt | null>
+  verifyReceipt(
+    receipt: HistoryReceipt,
+  ): Promise<HistoryReceiptVerificationResult | null>
   clearError(): void
 }
 
@@ -317,6 +423,9 @@ export function useHistoryTracker({
       loadBlame: controller.loadBlame,
       restore: controller.restore,
       verifyAnchor: controller.verifyAnchor,
+      addMilestone: controller.addMilestone,
+      getReceipt: controller.getReceipt,
+      verifyReceipt: controller.verifyReceipt,
       clearError: controller.clearError,
     }),
     [state, controller],

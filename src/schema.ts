@@ -73,6 +73,43 @@ export const versionEvidenceLinkSchema = z
   .strict()
 export type VersionEvidenceLink = z.infer<typeof versionEvidenceLinkSchema>
 
+/**
+ * Portable receipt proving the history digest at a specific version. The
+ * digest algorithm is documented in `receipts.ts` and the tracker docs.
+ */
+export const historyReceiptSchema = z
+  .object({
+    version: z.literal(1),
+    documentId: trackerIdSchema,
+    versionId: trackerIdSchema,
+    versionCount: z.number().int().positive(),
+    contentHash: versionHashSchema,
+    historyDigest: versionHashSchema,
+    issuedAt: z.string().datetime({ offset: true }),
+  })
+  .strict()
+export type HistoryReceipt = z.infer<typeof historyReceiptSchema>
+
+/**
+ * A named, append-only marker on a document version. The embedded receipt
+ * records the history digest at the version when the milestone was added.
+ */
+export const milestoneSchema = z
+  .object({
+    id: trackerIdSchema,
+    documentId: trackerIdSchema,
+    versionId: trackerIdSchema,
+    label: z.string().trim().min(1).max(120),
+    note: z.string().max(2_000).nullable(),
+    final: z.boolean(),
+    authorId: trackerIdSchema,
+    authorName: z.string().min(1).max(1_000),
+    createdAt: z.string().datetime({ offset: true }),
+    receipt: historyReceiptSchema,
+  })
+  .strict()
+export type Milestone = z.infer<typeof milestoneSchema>
+
 export const documentVersionMetaSchema = z
   .object({
     versionId: trackerIdSchema,
@@ -104,6 +141,12 @@ export const trackerRefusalCodeSchema = z.enum([
   'identical_content',
   'anchor_mismatch',
   'version_id_conflict',
+  'history_rewritten',
+  'invalid_receipt',
+  'invalid_milestone',
+  'milestone_conflict',
+  'document_final',
+  'milestones_unavailable',
 ])
 export type TrackerRefusalCode = z.infer<typeof trackerRefusalCodeSchema>
 

@@ -24,12 +24,26 @@ import {
 } from './compare'
 import { toTrackerRefusalError, TrackerRefusalError } from './errors'
 import { docxFormat } from './formats/docx/format'
+import type { MilestoneStore } from './milestones'
 import {
   DocumentFormatError,
   type DocumentFormat,
   type TrackedDocument,
 } from './model'
-import type { TrackerRefusal, VersionAnchor, VersionLineage } from './schema'
+import {
+  computeHistoryDigest,
+  parseHistoryReceipt,
+  verifyReceiptAgainstVersions,
+} from './receipts'
+import {
+  historyReceiptSchema,
+  milestoneSchema,
+  type HistoryReceipt,
+  type Milestone,
+  type TrackerRefusal,
+  type VersionAnchor,
+  type VersionLineage,
+} from './schema'
 import type {
   RestoreVersionInput,
   SaveVersionInput,
@@ -46,6 +60,7 @@ export type HistoryListing = {
   readonly isValid: boolean
   readonly issues: readonly TrackerRefusal[]
   readonly report: VersionChainReport
+  readonly milestones: readonly Milestone[]
 }
 
 export type SaveTrackedVersionInput = {
@@ -78,8 +93,25 @@ export type RestoreResult = {
   readonly identicalContent: boolean
 }
 
+export type AddMilestoneInput = {
+  readonly documentId: string
+  readonly versionId?: string
+  readonly label: string
+  readonly note?: string | null
+  readonly final?: boolean
+  readonly authorId?: string
+  readonly authorName?: string
+}
+
+export type HistoryReceiptVerificationResult =
+  | { readonly valid: true }
+  | { readonly valid: false; readonly refusal: TrackerRefusal }
+
 export type HistoryTrackerOptions = {
   readonly format?: DocumentFormat
+  readonly milestones?: MilestoneStore
+  readonly now?: () => string
+  readonly nextMilestoneId?: () => string
 }
 
 export interface DocumentHistoryTracker {
@@ -122,6 +154,15 @@ export interface DocumentHistoryTracker {
     anchor: VersionAnchor,
     options?: { readonly documentId?: string },
   ): Promise<AnchorVerificationResult>
+  getHistoryReceipt(
+    documentId: string,
+    versionId?: string,
+  ): Promise<HistoryReceipt>
+  verifyHistoryReceipt(
+    receipt: HistoryReceipt,
+  ): Promise<HistoryReceiptVerificationResult>
+  addMilestone(input: AddMilestoneInput): Promise<Milestone>
+  listMilestones(documentId: string): Promise<readonly Milestone[]>
 }
 
 function throwInvalidChain(report: VersionChainReport): void {
@@ -165,17 +206,133 @@ export function createHistoryTracker(
   options: HistoryTrackerOptions = {},
 ): DocumentHistoryTracker {
   const format = options.format ?? docxFormat
+  const milestoneStore = options.milestones
+  const now = options.now ?? (() => new Date().toISOString())
+  let milestoneSequence = 0
+  const nextMilestoneId =
+    options.nextMilestoneId ??
+    (() => {
+      milestoneSequence += 1
+      return `ms_${milestoneSequence}`
+    })
+
+  async function loadVerifiedSnapshotForMeta(
+    documentId: string,
+    expectedMeta: VersionMeta,
+  ): Promise<VersionSnapshot> {
+    const snapshot = await loadSnapshot(
+      store,
+      documentId,
+      expectedMeta.versionId,
+    )
+    if (snapshot.meta.versionId !== expectedMeta.versionId) {
+      throw new TrackerRefusalError(
+        'integrity_mismatch',
+        `Loaded version ${snapshot.meta.versionId} does not match requested version ${expectedMeta.versionId}.`,
+        { versionId: expectedMeta.versionId },
+      )
+    }
+    if (snapshot.meta.contentHash !== expectedMeta.contentHash) {
+      throw new TrackerRefusalError(
+        'integrity_mismatch',
+        `Loaded version ${snapshot.meta.versionId} does not match its recorded chain metadata.`,
+        { versionId: snapshot.meta.versionId },
+      )
+    }
+    const metaWithDocument = snapshot.meta as VersionMeta & {
+      readonly documentId?: unknown
+    }
+    if (
+      typeof metaWithDocument.documentId === 'string' &&
+      metaWithDocument.documentId !== documentId
+    ) {
+      throw new TrackerRefusalError(
+        'integrity_mismatch',
+        `Loaded version ${snapshot.meta.versionId} belongs to a different document.`,
+        { versionId: snapshot.meta.versionId },
+      )
+    }
+    await verifySnapshotIntegrity(snapshot)
+    return snapshot
+  }
+
+  async function createHistoryReceiptFromChain(
+    documentId: string,
+    ordered: readonly VersionMeta[],
+    targetMeta: VersionMeta,
+    issuedAt: string,
+  ): Promise<HistoryReceipt> {
+    await loadVerifiedSnapshotForMeta(documentId, targetMeta)
+    const digest = await computeHistoryDigest(ordered, targetMeta.versionId)
+    if (digest === null) {
+      throw new TrackerRefusalError(
+        'version_not_found',
+        `Version ${targetMeta.versionId} was not found in the document history.`,
+        { versionId: targetMeta.versionId },
+      )
+    }
+    return historyReceiptSchema.parse({
+      version: 1,
+      documentId,
+      versionId: targetMeta.versionId,
+      versionCount: digest.versionCount,
+      contentHash: digest.contentHash,
+      historyDigest: digest.historyDigest,
+      issuedAt,
+    })
+  }
+
+  async function assertDocumentNotFinal(documentId: string): Promise<void> {
+    if (milestoneStore === undefined) return
+    const existing = await milestoneStore.listMilestones(documentId)
+    if (existing.some((milestone) => milestone.final)) {
+      throw new TrackerRefusalError(
+        'document_final',
+        `Document ${documentId} has a final version and cannot accept new versions.`,
+      )
+    }
+  }
+
   async function listHistory(documentId: string): Promise<HistoryListing> {
     const rawVersions = await loadStoreVersions(store, documentId)
     const report = verifyVersionChain(rawVersions)
+    let milestoneList: readonly Milestone[] = []
+    const milestoneIssues: TrackerRefusal[] = []
+    if (milestoneStore !== undefined) {
+      milestoneList = await milestoneStore.listMilestones(documentId)
+      for (const milestone of milestoneList) {
+        const parsedReceipt = parseHistoryReceipt(milestone.receipt)
+        let failure: TrackerRefusal | null = null
+        if (parsedReceipt.valid) {
+          const check = await verifyReceiptAgainstVersions(
+            parsedReceipt.receipt,
+            rawVersions,
+          )
+          if (!check.valid) failure = check.refusal
+        } else {
+          failure = parsedReceipt.refusal
+        }
+        if (failure !== null) {
+          const versionId = failure.versionId ?? milestone.versionId
+          const message = `Milestone ${milestone.id} receipt is no longer valid: ${failure.message}`
+          milestoneIssues.push({
+            code: 'history_rewritten',
+            message:
+              message.length > 10_000 ? message.slice(0, 10_000) : message,
+            versionId,
+          })
+        }
+      }
+    }
     return {
       documentId,
       versions: report.ordered,
       rootVersionId: report.rootVersionId,
       latestVersionId: report.latestVersionId,
-      isValid: report.isValid,
-      issues: report.issues,
+      isValid: report.isValid && milestoneIssues.length === 0,
+      issues: [...report.issues, ...milestoneIssues],
       report,
+      milestones: milestoneList,
     }
   }
 
@@ -253,6 +410,7 @@ export function createHistoryTracker(
   async function saveVersion(
     input: SaveTrackedVersionInput,
   ): Promise<VersionMeta> {
+    await assertDocumentNotFinal(input.documentId)
     if (
       input.lineage !== undefined &&
       input.lineage.baseVersionId !== input.baseVersionId
@@ -283,6 +441,7 @@ export function createHistoryTracker(
   async function restoreVersion(
     input: RestoreTrackedVersionInput,
   ): Promise<RestoreResult> {
+    await assertDocumentNotFinal(input.documentId)
     const listing = await listHistory(input.documentId)
     throwInvalidChain(listing.report)
 
@@ -567,6 +726,194 @@ export function createHistoryTracker(
     return { valid: true, meta: verified.meta }
   }
 
+  async function getHistoryReceipt(
+    documentId: string,
+    versionId?: string,
+  ): Promise<HistoryReceipt> {
+    const rawVersions = await loadStoreVersions(store, documentId)
+    const report = verifyVersionChain(rawVersions)
+    throwInvalidChain(report)
+    const resolvedVersionId = versionId ?? report.latestVersionId
+    if (resolvedVersionId === null) {
+      throw new TrackerRefusalError(
+        'version_not_found',
+        `Document ${documentId} has no saved versions.`,
+      )
+    }
+    const targetMeta = report.ordered.find(
+      (version) => version.versionId === resolvedVersionId,
+    )
+    if (!targetMeta) {
+      throw new TrackerRefusalError(
+        'version_not_found',
+        `Version ${resolvedVersionId} was not found in the document history.`,
+        { versionId: resolvedVersionId },
+      )
+    }
+    return createHistoryReceiptFromChain(
+      documentId,
+      report.ordered,
+      targetMeta,
+      now(),
+    )
+  }
+
+  async function verifyHistoryReceipt(
+    receipt: HistoryReceipt,
+  ): Promise<HistoryReceiptVerificationResult> {
+    const parsed = parseHistoryReceipt(receipt)
+    if (!parsed.valid) return { valid: false, refusal: parsed.refusal }
+
+    let versions: readonly VersionMeta[]
+    try {
+      versions = await store.listVersions(parsed.receipt.documentId)
+    } catch (error) {
+      const mapped =
+        error instanceof TrackerRefusalError
+          ? error
+          : toTrackerRefusalError(error, {
+              versionId: parsed.receipt.versionId,
+            })
+      return { valid: false, refusal: mapped.refusal }
+    }
+    const check = await verifyReceiptAgainstVersions(parsed.receipt, versions)
+    if (!check.valid) return { valid: false, refusal: check.refusal }
+
+    // The digest covers recorded content hashes; also re-hash the stored
+    // bytes of every version up to the receipt so a swapped file whose
+    // recorded hash was left alone is caught too.
+    const ordered = verifyVersionChain(versions).ordered
+    const end = ordered.findIndex(
+      (version) => version.versionId === parsed.receipt.versionId,
+    )
+    for (const meta of ordered.slice(0, end + 1)) {
+      try {
+        await verifySnapshotIntegrity(
+          await loadSnapshot(store, parsed.receipt.documentId, meta.versionId),
+        )
+      } catch (error) {
+        return {
+          valid: false,
+          refusal: toTrackerRefusalError(error, { versionId: meta.versionId })
+            .refusal,
+        }
+      }
+    }
+    return { valid: true }
+  }
+
+  async function addMilestone(input: AddMilestoneInput): Promise<Milestone> {
+    if (milestoneStore === undefined) {
+      throw new TrackerRefusalError(
+        'milestones_unavailable',
+        'Milestone support is not configured for this tracker.',
+      )
+    }
+    const label = input.label.trim()
+    const note = input.note ?? null
+    if (label.length < 1 || label.length > 120) {
+      throw new TrackerRefusalError(
+        'invalid_milestone',
+        'A milestone label must be between 1 and 120 characters after trimming.',
+      )
+    }
+    if (note !== null && note.length > 2_000) {
+      throw new TrackerRefusalError(
+        'invalid_milestone',
+        'A milestone note must not exceed 2000 characters.',
+      )
+    }
+
+    const existing = await milestoneStore.listMilestones(input.documentId)
+    if (existing.some((milestone) => milestone.final)) {
+      throw new TrackerRefusalError(
+        'document_final',
+        `Document ${input.documentId} has a final version and cannot accept new milestones.`,
+      )
+    }
+    const normalizedLabel = label.toLowerCase()
+    if (
+      existing.some(
+        (milestone) => milestone.label.trim().toLowerCase() === normalizedLabel,
+      )
+    ) {
+      throw new TrackerRefusalError(
+        'milestone_conflict',
+        `A milestone labelled "${label}" already exists for document ${input.documentId}.`,
+      )
+    }
+
+    const rawVersions = await loadStoreVersions(store, input.documentId)
+    const report = verifyVersionChain(rawVersions)
+    throwInvalidChain(report)
+    const targetVersionId = input.versionId ?? report.latestVersionId
+    if (targetVersionId === null) {
+      throw new TrackerRefusalError(
+        'version_not_found',
+        `Document ${input.documentId} has no saved versions.`,
+      )
+    }
+    const targetMeta = report.ordered.find(
+      (version) => version.versionId === targetVersionId,
+    )
+    if (!targetMeta) {
+      throw new TrackerRefusalError(
+        'version_not_found',
+        `Version ${targetVersionId} was not found in the document history.`,
+        { versionId: targetVersionId },
+      )
+    }
+    const isFinal = input.final === true
+    if (isFinal && targetVersionId !== report.latestVersionId) {
+      throw new TrackerRefusalError(
+        'invalid_milestone',
+        `A final milestone must target the latest version ${String(report.latestVersionId)}.`,
+        { versionId: targetVersionId },
+      )
+    }
+
+    const createdAt = now()
+    const receipt = await createHistoryReceiptFromChain(
+      input.documentId,
+      report.ordered,
+      targetMeta,
+      createdAt,
+    )
+    const parsed = milestoneSchema.safeParse({
+      id: nextMilestoneId(),
+      documentId: input.documentId,
+      versionId: targetVersionId,
+      label,
+      note,
+      final: isFinal,
+      authorId: input.authorId ?? 'local-user',
+      authorName: input.authorName ?? 'Local user',
+      createdAt,
+      receipt,
+    })
+    if (!parsed.success) {
+      const first = parsed.error.issues[0]
+      throw new TrackerRefusalError(
+        'invalid_milestone',
+        `The milestone is invalid: ${first?.message ?? 'invalid shape'}.`,
+        { versionId: targetVersionId },
+      )
+    }
+    return await milestoneStore.addMilestone(parsed.data)
+  }
+
+  async function listMilestones(
+    documentId: string,
+  ): Promise<readonly Milestone[]> {
+    if (milestoneStore === undefined) {
+      throw new TrackerRefusalError(
+        'milestones_unavailable',
+        'Milestone support is not configured for this tracker.',
+      )
+    }
+    return milestoneStore.listMilestones(documentId)
+  }
+
   return {
     listHistory,
     getAncestry,
@@ -578,5 +925,9 @@ export function createHistoryTracker(
     blameParagraph,
     blameSentence,
     verifyAnchor,
+    getHistoryReceipt,
+    verifyHistoryReceipt,
+    addMilestone,
+    listMilestones,
   }
 }

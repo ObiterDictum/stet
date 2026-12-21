@@ -9,15 +9,17 @@ import type { AnchorVerificationResult } from '../anchors'
 import type { BlameOptions, DocumentBlame } from '../blame'
 import type { CompareVersionsOptions, VersionComparison } from '../compare'
 import { TrackerRefusalError } from '../errors'
-import type { VersionAnchor } from '../schema'
+import type { HistoryReceipt, Milestone, VersionAnchor } from '../schema'
 import type {
   VersionMeta as DocumentVersionMeta,
   VersionStore,
 } from '../storage'
 import {
   createHistoryTracker,
+  type AddMilestoneInput,
   type DocumentHistoryTracker,
   type HistoryListing,
+  type HistoryReceiptVerificationResult,
   type RestoreResult,
 } from '../tracker'
 import {
@@ -58,7 +60,10 @@ function metaOf(
   }
 }
 
-function listingOf(versions: readonly DocumentVersionMeta[]): HistoryListing {
+function listingOf(
+  versions: readonly DocumentVersionMeta[],
+  milestones: readonly Milestone[] = [],
+): HistoryListing {
   const rootVersionId = versions[0]?.versionId ?? null
   const latestVersionId = versions.at(-1)?.versionId ?? null
   const report = {
@@ -76,6 +81,7 @@ function listingOf(versions: readonly DocumentVersionMeta[]): HistoryListing {
     isValid: true,
     issues: [],
     report,
+    milestones,
   }
 }
 
@@ -132,6 +138,35 @@ function restoreOf(): RestoreResult {
   }
 }
 
+function receiptOf(versionId = 'ver_2'): HistoryReceipt {
+  return {
+    version: 1,
+    documentId: DOCUMENT_ID,
+    versionId,
+    versionCount: 2,
+    contentHash: CONTENT_HASH,
+    historyDigest: CONTENT_HASH,
+    issuedAt: '2026-01-02T00:00:00.000Z',
+  }
+}
+
+function milestoneOf(overrides: Partial<Milestone> = {}): Milestone {
+  const versionId = overrides.versionId ?? 'ver_2'
+  return {
+    id: 'ms_1',
+    documentId: DOCUMENT_ID,
+    versionId,
+    label: 'Sent to counterparty',
+    note: null,
+    final: false,
+    authorId: 'user_1',
+    authorName: 'Ada Lovelace',
+    createdAt: '2026-01-02T00:00:00.000Z',
+    receipt: receiptOf(versionId),
+    ...overrides,
+  }
+}
+
 function createFakeTracker(
   overrides: Partial<DocumentHistoryTracker> = {},
 ): DocumentHistoryTracker {
@@ -149,6 +184,10 @@ function createFakeTracker(
     blameParagraph: unused,
     blameSentence: unused,
     verifyAnchor: unused,
+    getHistoryReceipt: unused,
+    verifyHistoryReceipt: unused,
+    addMilestone: unused,
+    listMilestones: unused,
     ...overrides,
   }
 }
@@ -181,6 +220,7 @@ describe('history tracker controller', () => {
       history: null,
       comparison: null,
       blame: null,
+      milestones: [],
       error: null,
     })
   })
@@ -208,6 +248,7 @@ describe('history tracker controller', () => {
       history,
       comparison: null,
       blame: null,
+      milestones: [],
       error: null,
     })
     expect(statuses).toEqual(['loading', 'ready'])
@@ -260,6 +301,7 @@ describe('history tracker controller', () => {
       history,
       comparison,
       blame: null,
+      milestones: [],
       error: null,
     })
   })
@@ -295,6 +337,7 @@ describe('history tracker controller', () => {
       history: null,
       comparison: null,
       blame,
+      milestones: [],
       error: null,
     })
   })
@@ -339,6 +382,7 @@ describe('history tracker controller', () => {
       history,
       comparison: null,
       blame: null,
+      milestones: [],
       error: null,
     })
   })
@@ -382,6 +426,7 @@ describe('history tracker controller', () => {
       history: null,
       comparison: null,
       blame: null,
+      milestones: [],
       error: null,
     })
   })
@@ -413,6 +458,7 @@ describe('history tracker controller', () => {
       history,
       comparison: null,
       blame: null,
+      milestones: [],
       error: null,
     })
   })
@@ -441,6 +487,7 @@ describe('history tracker controller', () => {
       history: null,
       comparison: null,
       blame: null,
+      milestones: [],
       error: null,
     })
   })
@@ -467,6 +514,7 @@ describe('history tracker controller', () => {
       history,
       comparison: null,
       blame: null,
+      milestones: [],
       error: null,
     })
   })
@@ -637,6 +685,7 @@ describe('history tracker controller', () => {
       history: freshHistory,
       comparison: null,
       blame: null,
+      milestones: [],
       error: null,
     })
   })
@@ -664,6 +713,7 @@ describe('history tracker controller', () => {
       history: freshHistory,
       comparison,
       blame: null,
+      milestones: [],
       error: null,
     })
   })
@@ -699,6 +749,7 @@ describe('history tracker controller', () => {
       history: null,
       comparison,
       blame: null,
+      milestones: [],
       error: null,
     })
   })
@@ -747,6 +798,179 @@ describe('history tracker controller', () => {
       history: freshHistory,
       comparison: null,
       blame: null,
+      milestones: [],
+      error: null,
+    })
+  })
+
+  it('adds a milestone and refreshes history with milestones', async () => {
+    const milestone = milestoneOf()
+    const versions = [metaOf('ver_1'), metaOf('ver_2', 'ver_1')]
+    const historyWithMilestone = listingOf(versions, [milestone])
+    const received: AddMilestoneInput[] = []
+    const events: string[] = []
+    const tracker = createFakeTracker({
+      addMilestone: async (input) => {
+        events.push('addMilestone')
+        received.push(input)
+        return milestone
+      },
+      listHistory: async () => {
+        events.push('listHistory')
+        return historyWithMilestone
+      },
+    })
+    const controller = createHistoryTrackerController({
+      tracker,
+      documentId: DOCUMENT_ID,
+    })
+
+    expect(
+      await controller.addMilestone({
+        versionId: 'ver_2',
+        label: 'Sent to counterparty',
+        note: 'Sent on 12 Dec.',
+        final: false,
+      }),
+    ).toBe(milestone)
+    expect(received).toEqual([
+      {
+        documentId: DOCUMENT_ID,
+        versionId: 'ver_2',
+        label: 'Sent to counterparty',
+        note: 'Sent on 12 Dec.',
+        final: false,
+      },
+    ])
+    expect(events).toEqual(['addMilestone', 'listHistory'])
+    expect(controller.getState()).toEqual({
+      status: 'ready',
+      history: historyWithMilestone,
+      comparison: null,
+      blame: null,
+      milestones: [milestone],
+      error: null,
+    })
+  })
+
+  it('normalises a milestone refusal and preserves loaded history', async () => {
+    const history = listingOf([metaOf('ver_1')])
+    const tracker = createFakeTracker({
+      listHistory: async () => history,
+      addMilestone: async () => {
+        throw new TrackerRefusalError(
+          'document_final',
+          'The document has a final version.',
+        )
+      },
+    })
+    const controller = createHistoryTrackerController({
+      tracker,
+      documentId: DOCUMENT_ID,
+    })
+
+    await controller.refresh()
+    expect(
+      await controller.addMilestone({ label: 'Executed', final: true }),
+    ).toBeNull()
+    expect(controller.getState()).toEqual({
+      status: 'error',
+      history,
+      comparison: null,
+      blame: null,
+      milestones: [],
+      error: {
+        code: 'document_final',
+        message: 'The document has a final version.',
+      },
+    })
+  })
+
+  it('fetches a history receipt for a version', async () => {
+    const receipt = receiptOf('ver_1')
+    const received: Array<{
+      documentId: string
+      versionId: string | undefined
+    }> = []
+    const tracker = createFakeTracker({
+      getHistoryReceipt: async (documentId, versionId) => {
+        received.push({ documentId, versionId })
+        return receipt
+      },
+    })
+    const controller = createHistoryTrackerController({
+      tracker,
+      documentId: DOCUMENT_ID,
+    })
+
+    expect(await controller.getReceipt('ver_1')).toBe(receipt)
+    expect(received).toEqual([{ documentId: DOCUMENT_ID, versionId: 'ver_1' }])
+    expect(controller.getState()).toEqual({
+      status: 'ready',
+      history: null,
+      comparison: null,
+      blame: null,
+      milestones: [],
+      error: null,
+    })
+  })
+
+  it('verifies a history receipt and returns the result', async () => {
+    const receipt = receiptOf()
+    const verification: HistoryReceiptVerificationResult = { valid: true }
+    const received: HistoryReceipt[] = []
+    const tracker = createFakeTracker({
+      verifyHistoryReceipt: async (candidate) => {
+        received.push(candidate)
+        return verification
+      },
+    })
+    const controller = createHistoryTrackerController({
+      tracker,
+      documentId: DOCUMENT_ID,
+    })
+
+    expect(await controller.verifyReceipt(receipt)).toBe(verification)
+    expect(received).toEqual([receipt])
+    expect(controller.getState()).toEqual({
+      status: 'ready',
+      history: null,
+      comparison: null,
+      blame: null,
+      milestones: [],
+      error: null,
+    })
+  })
+
+  it('ignores a superseded receipt response', async () => {
+    const first = deferred<HistoryReceipt>()
+    const second = deferred<HistoryReceipt>()
+    let calls = 0
+    const tracker = createFakeTracker({
+      getHistoryReceipt: () => {
+        calls += 1
+        return calls === 1 ? first.promise : second.promise
+      },
+    })
+    const controller = createHistoryTrackerController({
+      tracker,
+      documentId: DOCUMENT_ID,
+    })
+
+    const stale = controller.getReceipt('ver_1')
+    const fresh = controller.getReceipt('ver_2')
+    const freshReceipt = receiptOf('ver_2')
+    second.resolve(freshReceipt)
+    expect(await fresh).toBe(freshReceipt)
+
+    first.resolve(receiptOf('ver_1'))
+    expect(await stale).toBeNull()
+    expect(controller.getState()).toEqual({
+      status: 'ready',
+      history: null,
+      comparison: null,
+      blame: null,
+      milestones: [],
       error: null,
     })
   })
