@@ -24,7 +24,15 @@ import {
 } from './compare'
 import { toTrackerRefusalError, TrackerRefusalError } from './errors'
 import { docxFormat } from './formats/docx/format'
+import { sha256Hex } from './hash'
 import type { MilestoneStore } from './milestones'
+import {
+  readDocumentViews,
+  reviewAgainstVersions,
+  type ReturnedDraftReview,
+  type ReviewableVersion,
+  type ReviewReturnedDraftInput,
+} from './returned-draft'
 import {
   DocumentFormatError,
   type DocumentFormat,
@@ -163,6 +171,10 @@ export interface DocumentHistoryTracker {
   ): Promise<HistoryReceiptVerificationResult>
   addMilestone(input: AddMilestoneInput): Promise<Milestone>
   listMilestones(documentId: string): Promise<readonly Milestone[]>
+  /** Reviews a file sent back by someone else. Stores nothing. */
+  reviewReturnedDraft(
+    input: ReviewReturnedDraftInput,
+  ): Promise<ReturnedDraftReview>
 }
 
 function throwInvalidChain(report: VersionChainReport): void {
@@ -914,6 +926,58 @@ export function createHistoryTracker(
     return milestoneStore.listMilestones(documentId)
   }
 
+  async function reviewReturnedDraft(
+    input: ReviewReturnedDraftInput,
+  ): Promise<ReturnedDraftReview> {
+    const report = verifyVersionChain(
+      await loadStoreVersions(store, input.documentId),
+    )
+    throwInvalidChain(report)
+    if (report.ordered.length === 0) {
+      throw new TrackerRefusalError(
+        'document_not_found',
+        'The document has no versions to compare a returned draft with.',
+      )
+    }
+    if (
+      input.baseVersionId !== undefined &&
+      !report.ordered.some(
+        (version) => version.versionId === input.baseVersionId,
+      )
+    ) {
+      throw new TrackerRefusalError(
+        'version_not_found',
+        `Version ${input.baseVersionId} is not in this document's history.`,
+      )
+    }
+    try {
+      const versions: ReviewableVersion[] = []
+      for (const meta of report.ordered) {
+        const snapshot = await loadSnapshot(
+          store,
+          input.documentId,
+          meta.versionId,
+        )
+        await verifySnapshotIntegrity(snapshot)
+        versions.push({
+          meta,
+          views: await readDocumentViews(format, snapshot.bytes),
+        })
+      }
+      return reviewAgainstVersions({
+        documentId: input.documentId,
+        contentHash: await sha256Hex(input.bytes),
+        returned: await readDocumentViews(format, input.bytes),
+        versions,
+        ...(input.baseVersionId === undefined
+          ? {}
+          : { baseVersionId: input.baseVersionId }),
+      })
+    } catch (error) {
+      throw toTrackerRefusalError(error)
+    }
+  }
+
   return {
     listHistory,
     getAncestry,
@@ -929,5 +993,6 @@ export function createHistoryTracker(
     verifyHistoryReceipt,
     addMilestone,
     listMilestones,
+    reviewReturnedDraft,
   }
 }

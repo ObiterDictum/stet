@@ -178,6 +178,7 @@ function createFakeTracker(
     getAncestry: unused,
     loadVerifiedVersion: unused,
     saveVersion: unused,
+    reviewReturnedDraft: unused,
     restoreVersion: unused,
     compareVersions: unused,
     blameVersion: unused,

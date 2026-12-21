@@ -71,9 +71,25 @@ export type TrackedDocument = {
   readonly parts: readonly TrackedPart[]
 }
 
+/**
+ * A document read with its in-document revision marks applied both ways.
+ * `unresolved` lists marks that could not be applied; when it is not empty the
+ * two views are incomplete and must not be presented as definitive.
+ */
+export type TrackedDocumentViews = {
+  /** The text as it stood before any revision mark. */
+  readonly original: TrackedDocument
+  /** The text with every revision mark applied. */
+  readonly current: TrackedDocument
+  readonly revisions: readonly TrackedRevision[]
+  readonly unresolved: readonly TrackedRevision[]
+}
+
 export type DocumentFormat = {
   readonly id: string
   read(bytes: Uint8Array): Promise<TrackedDocument>
+  /** Omitted by formats that have no in-document revision marks. */
+  readViews?(bytes: Uint8Array): Promise<TrackedDocumentViews>
 }
 
 /** Raised by a `DocumentFormat` when bytes cannot be read as that format. */

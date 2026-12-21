@@ -134,7 +134,7 @@ function toTrackedTables(story: DocumentStoryWire): TrackedTable[] {
   }))
 }
 
-function toTrackedStory(story: DocumentStoryWire): TrackedStory {
+export function toTrackedStory(story: DocumentStoryWire): TrackedStory {
   return {
     id: story.partName,
     kind: story.kind,
@@ -143,7 +143,7 @@ function toTrackedStory(story: DocumentStoryWire): TrackedStory {
   }
 }
 
-function toTrackedRevision(change: DocumentChangeWire): TrackedRevision {
+export function toTrackedRevision(change: DocumentChangeWire): TrackedRevision {
   return {
     id: change.id,
     kind: change.kind,
@@ -183,7 +183,7 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(canonicalValue(value))
 }
 
-function toTrackedParts(model: OoxmlDocument['model']): TrackedPart[] {
+export function toTrackedParts(model: OoxmlDocument['model']): TrackedPart[] {
   return [
     { name: 'styles', signature: canonicalJson(model.styles) },
     { name: 'numbering', signature: canonicalJson(model.numbering) },

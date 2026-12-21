@@ -28,6 +28,7 @@
   },
   "devDependencies": {
     "@types/react": "^19.2.2",
+    "jszip": "^3.10.1",
     "react": "^19.2.2"
   }
 }

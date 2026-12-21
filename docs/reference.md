@@ -268,6 +268,9 @@ interface DocumentHistoryTracker {
   ): Promise<HistoryReceiptVerificationResult>
   addMilestone(input: AddMilestoneInput): Promise<Milestone>
   listMilestones(documentId: string): Promise<readonly Milestone[]>
+  reviewReturnedDraft(
+    input: ReviewReturnedDraftInput,
+  ): Promise<ReturnedDraftReview>
 }
 ```
 
@@ -315,7 +318,7 @@ not import React.
   `useSyncExternalStore`. `adapter` remains as a deprecated alias for `store`.
   It renders no markup.
 
-## Document formats
+## 3. Document formats
 
 The tracker's comparison, blame, and anchor analysis operates on a small
 format-neutral model defined in `model.ts`:
@@ -367,7 +370,7 @@ under `formats/docx/` and `integrations/scribo/` are allowed to import editor
 packages; `scripts/check-package-boundaries.mjs` enforces this rule and the rule
 that editor packages never import `@scribo/tracker`.
 
-## 3. Data Model and Linear Append-Only Invariants
+## 4. Data Model and Linear Append-Only Invariants
 
 A snapshot is `{ meta, bytes }`, where bytes are the exact immutable `.docx`
 bytes and `meta` follows the version metadata shape. `versionId` identifies a
@@ -444,7 +447,7 @@ Companion chain helpers:
 - A conflict never discards the writer's bytes. The host chooses whether to
   surface the conflict, reload, or retry against the newer latest version.
 
-## 4. Restore as New Version
+## 5. Restore as New Version
 
 `tracker.restoreVersion(input: RestoreTrackedVersionInput)` appends a new latest
 version whose bytes and `contentHash` match the target version.
@@ -481,7 +484,7 @@ Metadata for all prior versions stays untouched. By default an
 identical-content restore appends a new version and reports `identicalContent:
 true`; when refusal is requested it appends nothing.
 
-## 5. Semantic Compare API
+## 6. Semantic Compare API
 
 ```ts
 compareDocuments(
@@ -597,7 +600,7 @@ Limitations: the comparator reports non-story differences only as section names
 and does not yet produce full package-part XML diffs; table diffs are not
 cell-level.
 
-## 6. Attribution / Blame API
+## 7. Attribution / Blame API
 
 ```ts
 splitParagraphSentences(text: string): readonly SentenceSpan[]
@@ -703,7 +706,7 @@ implemented yet; mapping recorded author names to known identities remains a
 host/future extension. The tracker never reassigns missing tracked-change
 metadata to the version author.
 
-## 7. Version Anchors and Evidence Links
+## 8. Version Anchors and Evidence Links
 
 ### Version anchors
 
@@ -771,7 +774,7 @@ binding, displaying, or exporting evidence, and create a new anchor and link
 when re-running a check on new content. Evidence attached to one version does
 not automatically apply to later versions.
 
-## 8. History Receipts
+## 9. History Receipts
 
 A history receipt is a portable, self-contained proof of a document's history
 up to one version. A host can email it, attach it to a signed document, or
@@ -844,7 +847,7 @@ version, so a swapped file whose recorded hash was left unchanged is reported as
 issued receipt, so verifying that receipt detects the rewrite unless the
 externally held receipt itself is replaced.
 
-## 9. Milestones and Final Versions
+## 10. Milestones and Final Versions
 
 A milestone is a named, append-only marker on a document version. The host
 supplies a `MilestoneStore`; when none is configured, `addMilestone` and
@@ -892,7 +895,48 @@ bypass the tracker and go directly to storage are not prevented, but changes to
 history up to a milestone's version are detected when the embedded receipt is
 verified or when `listHistory` checks milestone receipts (`history_rewritten`).
 
-## 10. Explicit Refusal and Error Semantics
+## 11. Returned Drafts
+
+`tracker.reviewReturnedDraft({ documentId, bytes, baseVersionId? })` reviews a
+file sent back by someone else. It stores nothing. To keep the file, pass the
+same bytes to `saveVersion` with `review.base.versionId` as the base; that
+refuses with `stale_base_version` if newer versions exist.
+
+### How untracked changes are found
+
+`DocumentFormat.readViews` reads a file twice: `original`, with every revision
+mark rejected, and `current`, with every mark accepted. The review compares the
+original view of the returned file with the original view of the version sent
+out. A difference between those two has no revision mark to account for it.
+
+Identical paragraphs are paired in order first, so repeated text and blank lines
+are not reported. Run boundaries, bookmarks, spelling markers, and other
+save-time residue are ignored.
+
+### Result
+
+- `base` names the version the file came from. `match` is `exact` (same bytes),
+  `chosen` (named by the caller), `likely`, or `uncertain`. `ambiguous` is true
+  when another version fits equally well. Ask the user to confirm the version
+  when `match` is `uncertain` or `ambiguous` is true.
+- `trackedChanges` lists revision marks that were not in the version sent out.
+- `settledChanges` lists marks in the version sent out that are now missing or
+  altered, for example because the recipient accepted or rejected them.
+- `untrackedChanges` and `untrackedMoves` list differences with no mark.
+- `overlaps` lists paragraphs changed differently in the returned file and in
+  versions saved since the base.
+- `complete` is false when `unresolved` marks could not be applied. Do not
+  present an empty `untrackedChanges` as a clean result in that case.
+
+### Limits
+
+The review covers paragraph text (including tables, notes, headers, and
+footers), paragraph and character styles, and link targets. It does not detect
+untracked changes to direct formatting such as bold, automatic numbering, style
+definitions, images, or comments. Deleted table rows and merged cells are
+visible only through the text they hold.
+
+## 12. Explicit Refusal and Error Semantics
 
 `TrackerRefusal` contains a `TrackerRefusalCode`, non-empty `message`, and
 optional `versionId`, `partName`, `paragraphId`, and `detail`. Messages identify
@@ -954,7 +998,7 @@ Unexpected runtime or transport errors are not disguised as
 success path that omits unknown content, ignores a hash mismatch, discards a
 stale write, or assigns an uncertain author.
 
-## 11. Host Integration Boundary
+## 13. Host Integration Boundary
 
 Scribo remains headless and stateless. The host owns:
 
