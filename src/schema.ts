@@ -1,8 +1,18 @@
 import { z } from 'zod'
 
-import { documentVersionLineageSchema } from '@scribo/contracts'
-
 const trackerIdSchema = z.string().min(1).max(255)
+
+/**
+ * The part of a version's lineage that the tracker reads. Additional lineage
+ * fields are preserved so full Scribo lineage objects pass through unchanged.
+ */
+export const versionLineageSchema = z
+  .object({
+    baseVersionId: trackerIdSchema,
+    versionId: trackerIdSchema,
+  })
+  .passthrough()
+export type VersionLineage = z.infer<typeof versionLineageSchema>
 
 export const versionHashSchema = z
   .string()
@@ -72,7 +82,7 @@ export const documentVersionMetaSchema = z
     authorName: z.string().min(1).max(1_000),
     createdAt: z.string().datetime({ offset: true }),
     reason: z.string().max(10_000).nullable(),
-    lineage: documentVersionLineageSchema.optional(),
+    lineage: versionLineageSchema.optional(),
     documentId: trackerIdSchema.optional(),
     versionNumber: z.number().int().positive().optional(),
     restoredFromVersionId: trackerIdSchema.optional(),

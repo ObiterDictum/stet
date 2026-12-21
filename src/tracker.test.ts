@@ -19,6 +19,7 @@ import {
 } from './anchors'
 import { sha256Hex } from './chain'
 import { TrackerRefusalError } from './errors'
+import { createInMemoryVersionStore, type VersionStore } from './storage'
 import { createHistoryTracker } from './tracker'
 
 const TIME_1 = '2026-01-01T10:00:00.000Z'
@@ -393,6 +394,100 @@ describe('createHistoryTracker restoreVersion', () => {
     const latest = await tracker.loadVerifiedVersion(documentId)
     expect(latest.meta.versionId).toBe('ver_2')
     expect(sameBytes(latest.bytes, bytes2)).toBe(true)
+  })
+})
+
+describe('createHistoryTracker storage seam', () => {
+  it('runs the same save, compare, restore and stale-restore cycle for both stores', async () => {
+    const bytes1 = await createSyntheticDocx(['Original version.'])
+    const bytes2 = await createSyntheticDocx(['Updated version.'])
+    const storeFactories: readonly (readonly [string, () => VersionStore])[] = [
+      [
+        'tracker in-memory store',
+        () =>
+          createInMemoryVersionStore({
+            now: sequentialNow([TIME_1, TIME_2, TIME_3]),
+          }),
+      ],
+      [
+        'Scribo persistence adapter',
+        () =>
+          createInMemoryDocumentPersistenceAdapter({
+            now: sequentialNow([TIME_1, TIME_2, TIME_3]),
+          }),
+      ],
+    ]
+
+    const outcomes = []
+    for (const [, createStore] of storeFactories) {
+      const tracker = createHistoryTracker(createStore())
+      const documentId = 'doc-storage-seam'
+      const v1 = await tracker.saveVersion({
+        documentId,
+        baseVersionId: null,
+        bytes: bytes1,
+        reason: 'Initial',
+      })
+      const v2 = await tracker.saveVersion({
+        documentId,
+        baseVersionId: v1.versionId,
+        bytes: bytes2,
+        reason: 'Update',
+      })
+      const comparison = await tracker.compareVersions(
+        documentId,
+        v1.versionId,
+        v2.versionId,
+      )
+      const restored = await tracker.restoreVersion({
+        documentId,
+        targetVersionId: v1.versionId,
+        reason: 'Restore original',
+        expectedBaseVersionId: v2.versionId,
+      })
+      let refusal: {
+        readonly code: string
+        readonly message: string
+        readonly versionId?: string
+      } | null = null
+      try {
+        await tracker.restoreVersion({
+          documentId,
+          targetVersionId: v1.versionId,
+          reason: 'Stale restore',
+          expectedBaseVersionId: v1.versionId,
+        })
+      } catch (error) {
+        expect(error).toBeInstanceOf(TrackerRefusalError)
+        const refusalError = error as TrackerRefusalError
+        refusal = {
+          code: refusalError.code,
+          message: refusalError.message,
+          ...(refusalError.refusal.versionId === undefined
+            ? {}
+            : { versionId: refusalError.refusal.versionId }),
+        }
+      }
+      outcomes.push({
+        versionIds: [v1.versionId, v2.versionId],
+        comparison: {
+          equal: comparison.equal,
+          summary: comparison.summary,
+        },
+        restored: {
+          versionId: restored.meta.versionId,
+          parentVersionId: restored.meta.parentVersionId,
+          restoredFromVersionId: restored.meta.restoredFromVersionId,
+          previousLatestVersionId: restored.previousLatestVersionId,
+          identical: restored.identical,
+          identicalContent: restored.identicalContent,
+        },
+        refusal,
+      })
+    }
+
+    expect(outcomes[0]).toEqual(outcomes[1])
+    expect(outcomes[0]?.refusal?.code).toBe('stale_base_version')
   })
 })
 

@@ -1,9 +1,4 @@
-import {
-  verifySnapshotIntegrity,
-  verifyVersionChain,
-  type DocumentVersionMeta,
-  type DocumentVersionSnapshot,
-} from './chain'
+import { verifySnapshotIntegrity, verifyVersionChain } from './chain'
 import { TrackerRefusalError } from './errors'
 import { docxFormat } from './formats/docx/format'
 import {
@@ -17,6 +12,7 @@ import {
 } from './model'
 import type { TrackerRefusal, TrackerRefusalCode } from './schema'
 import { alignSimilarityMatches } from './similarity'
+import type { VersionMeta, VersionSnapshot } from './storage'
 
 export type SentenceSpan = {
   readonly index: number
@@ -229,7 +225,7 @@ type AlignmentResult = {
 }
 
 type VersionProcessingContext = {
-  readonly meta: DocumentVersionMeta
+  readonly meta: VersionMeta
   readonly source: BaseChangeSource
   readonly restoreOf: string | undefined
   readonly activeChangesByParagraph: ReadonlyMap<
@@ -293,7 +289,7 @@ function makeRefusal(input: {
 }
 
 function attributionForSource(
-  meta: DocumentVersionMeta,
+  meta: VersionMeta,
   source: BaseChangeSource,
   restoreOf: string | undefined,
 ): AttributionRecord {
@@ -921,7 +917,7 @@ function processStory(
 
 function undecidableRefusalForChange(
   change: TrackedRevision,
-  meta: DocumentVersionMeta,
+  meta: VersionMeta,
 ): TrackerRefusal {
   const undecidable = change.undecidable ?? 'unsupported-move'
   return makeRefusal({
@@ -939,7 +935,7 @@ function undecidableRefusalForChange(
 }
 
 async function parseSnapshotForBlame(
-  snapshot: DocumentVersionSnapshot,
+  snapshot: VersionSnapshot,
   format: DocumentFormat,
 ): Promise<TrackedDocument> {
   try {
@@ -957,7 +953,7 @@ async function parseSnapshotForBlame(
 }
 
 export async function blameVersionChain(
-  snapshots: readonly DocumentVersionSnapshot[],
+  snapshots: readonly VersionSnapshot[],
   options: BlameOptions = {},
 ): Promise<DocumentBlame> {
   if (snapshots.length === 0) {
@@ -980,11 +976,11 @@ export async function blameVersionChain(
     )
   }
 
-  const snapshotById = new Map<string, DocumentVersionSnapshot>()
+  const snapshotById = new Map<string, VersionSnapshot>()
   for (const snapshot of snapshots) {
     snapshotById.set(snapshot.meta.versionId, snapshot)
   }
-  const orderedSnapshots: DocumentVersionSnapshot[] = []
+  const orderedSnapshots: VersionSnapshot[] = []
   for (const meta of report.ordered) {
     const snapshot = snapshotById.get(meta.versionId)
     if (!snapshot) {

@@ -1,9 +1,14 @@
-import type { DocumentVersionMeta, DocumentVersionSnapshot } from '@scribo/core'
-
 import { TrackerRefusalError } from './errors'
+import { sha256Hex } from './hash'
 import type { TrackerRefusal, TrackerRefusalCode } from './schema'
+import type { VersionMeta, VersionSnapshot } from './storage'
 
-export type { DocumentVersionMeta, DocumentVersionSnapshot }
+export { sha256Hex } from './hash'
+
+export type {
+  VersionMeta as DocumentVersionMeta,
+  VersionSnapshot as DocumentVersionSnapshot,
+} from './storage'
 
 function issue(
   code: TrackerRefusalCode,
@@ -17,17 +22,8 @@ function issue(
   }
 }
 
-export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const buffer = new ArrayBuffer(bytes.byteLength)
-  new Uint8Array(buffer).set(bytes)
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer)
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('')
-}
-
 export async function verifySnapshotIntegrity(
-  snapshot: DocumentVersionSnapshot,
+  snapshot: VersionSnapshot,
 ): Promise<void> {
   const actual = await sha256Hex(snapshot.bytes)
   if (actual !== snapshot.meta.contentHash) {
@@ -43,15 +39,15 @@ export type VersionChainReport = {
   readonly isValid: boolean
   readonly rootVersionId: string | null
   readonly latestVersionId: string | null
-  readonly ordered: readonly DocumentVersionMeta[]
+  readonly ordered: readonly VersionMeta[]
   readonly issues: readonly TrackerRefusal[]
 }
 
 export function verifyVersionChain(
-  versions: readonly DocumentVersionMeta[],
+  versions: readonly VersionMeta[],
 ): VersionChainReport {
   const issues: TrackerRefusal[] = []
-  const byId = new Map<string, DocumentVersionMeta>()
+  const byId = new Map<string, VersionMeta>()
   const duplicateIds = new Set<string>()
 
   for (const version of versions) {
@@ -82,8 +78,8 @@ export function verifyVersionChain(
     }
   }
 
-  const roots: DocumentVersionMeta[] = []
-  const children = new Map<string, DocumentVersionMeta[]>()
+  const roots: VersionMeta[] = []
+  const children = new Map<string, VersionMeta[]>()
 
   for (const version of unique) {
     if (version.lineage) {
@@ -161,9 +157,9 @@ export function verifyVersionChain(
   const reportedCycles = new Set<string>()
   for (const start of unique) {
     if (done.has(start.versionId)) continue
-    const path: DocumentVersionMeta[] = []
+    const path: VersionMeta[] = []
     const indexById = new Map<string, number>()
-    let current: DocumentVersionMeta | undefined = start
+    let current: VersionMeta | undefined = start
     while (current !== undefined && !done.has(current.versionId)) {
       const existing = indexById.get(current.versionId)
       if (existing !== undefined) {
@@ -193,9 +189,9 @@ export function verifyVersionChain(
     for (const version of path) done.add(version.versionId)
   }
 
-  const ordered: DocumentVersionMeta[] = []
+  const ordered: VersionMeta[] = []
   const visited = new Set<string>()
-  const stack: DocumentVersionMeta[] = []
+  const stack: VersionMeta[] = []
   for (let index = roots.length - 1; index >= 0; index -= 1) {
     const root = roots[index]
     if (root) stack.push(root)
@@ -274,8 +270,8 @@ export function verifyVersionChain(
 }
 
 export function assertValidVersionChain(
-  versions: readonly DocumentVersionMeta[],
-): readonly DocumentVersionMeta[] {
+  versions: readonly VersionMeta[],
+): readonly VersionMeta[] {
   const report = verifyVersionChain(versions)
   if (!report.isValid) {
     const first = report.issues[0]
@@ -289,9 +285,9 @@ export function assertValidVersionChain(
 }
 
 export function getVersionAncestry(
-  versions: readonly DocumentVersionMeta[],
+  versions: readonly VersionMeta[],
   versionId: string,
-): readonly DocumentVersionMeta[] {
+): readonly VersionMeta[] {
   const ordered = assertValidVersionChain(versions)
   const index = ordered.findIndex((version) => version.versionId === versionId)
   if (index === -1) {

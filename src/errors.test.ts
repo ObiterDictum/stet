@@ -8,6 +8,8 @@ import {
   toTrackerRefusalError,
   TrackerRefusalError,
 } from './errors'
+import { DocumentFormatError } from './model'
+import { VersionStoreError } from './storage'
 
 describe('tracker error conversion', () => {
   it('maps tracker, persistence, and OOXML errors to typed refusals', () => {
@@ -35,5 +37,44 @@ describe('tracker error conversion', () => {
         new DocumentPersistenceError('document_not_found', 'Missing.'),
       )?.code,
     ).toBe('document_not_found')
+  })
+
+  it('maps tracker storage and format errors with the same refusal codes', () => {
+    expect(
+      toTrackerRefusalError(
+        new VersionStoreError('stale_base_version', 'Stale.'),
+      ).code,
+    ).toBe('stale_base_version')
+    expect(
+      asTrackerRefusalError(
+        Object.assign(new Error('Missing.'), {
+          code: 'version_not_found',
+        }),
+      )?.code,
+    ).toBe('version_not_found')
+    expect(
+      toTrackerRefusalError(
+        new DocumentFormatError('Invalid node.', {
+          formatId: 'docx',
+          code: 'model-node-not-found',
+        }),
+      ).code,
+    ).toBe('unresolvable_identity')
+    expect(
+      toTrackerRefusalError(
+        new DocumentFormatError('Unsupported edit.', {
+          formatId: 'docx',
+          code: 'invalid-document-edit',
+        }),
+      ).code,
+    ).toBe('unsupported_construct')
+    expect(
+      toTrackerRefusalError(
+        new DocumentFormatError('Invalid UTF-8.', {
+          formatId: 'markdown',
+          code: 'invalid-utf8',
+        }),
+      ).code,
+    ).toBe('invalid_package')
   })
 })

@@ -1,5 +1,5 @@
 import { splitParagraphSentences } from './blame'
-import { verifyVersionChain, type DocumentVersionMeta } from './chain'
+import { verifyVersionChain } from './chain'
 import {
   trackedParagraphId,
   type TrackedDocument,
@@ -14,9 +14,10 @@ import {
   type VersionEvidenceLink,
   type VersionLocator,
 } from './schema'
+import type { VersionMeta } from './storage'
 
 export type AnchorVerificationResult =
-  | { readonly valid: true; readonly meta: DocumentVersionMeta }
+  | { readonly valid: true; readonly meta: VersionMeta }
   | { readonly valid: false; readonly refusal: TrackerRefusal }
 
 export type CreateEvidenceLinkInput = {
@@ -29,7 +30,7 @@ export type CreateEvidenceLinkInput = {
 
 export function createVersionAnchor(
   documentId: string,
-  meta: DocumentVersionMeta,
+  meta: VersionMeta,
   locator?: VersionLocator,
 ): VersionAnchor {
   return versionAnchorSchema.parse({
@@ -54,7 +55,7 @@ function anchorRefusal(
 
 export function verifyVersionAnchor(
   anchor: VersionAnchor,
-  versions: readonly DocumentVersionMeta[],
+  versions: readonly VersionMeta[],
   options: { readonly documentId?: string } = {},
 ): AnchorVerificationResult {
   const parsed = versionAnchorSchema.safeParse(anchor)
@@ -109,7 +110,7 @@ export function verifyVersionAnchor(
       ),
     }
   }
-  const metaWithDocument = meta as DocumentVersionMeta & {
+  const metaWithDocument = meta as VersionMeta & {
     readonly documentId?: unknown
   }
   if (

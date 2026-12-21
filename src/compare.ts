@@ -1,4 +1,4 @@
-import { verifySnapshotIntegrity, type DocumentVersionSnapshot } from './chain'
+import { verifySnapshotIntegrity } from './chain'
 import { TrackerRefusalError } from './errors'
 import { docxFormat } from './formats/docx/format'
 import {
@@ -16,6 +16,7 @@ import {
 } from './model'
 import type { TrackerRefusal } from './schema'
 import { alignSimilarityMatches } from './similarity'
+import type { VersionSnapshot } from './storage'
 
 export type ComparisonChangeKind =
   'unchanged' | 'added' | 'removed' | 'modified' | 'reformatted'
@@ -932,7 +933,7 @@ export function compareDocuments(
 }
 
 async function parseSnapshotDocument(
-  snapshot: DocumentVersionSnapshot,
+  snapshot: VersionSnapshot,
   format: DocumentFormat,
 ): Promise<TrackedDocument> {
   try {
@@ -950,8 +951,8 @@ async function parseSnapshotDocument(
 }
 
 export async function compareVersionSnapshots(
-  fromSnapshot: DocumentVersionSnapshot,
-  toSnapshot: DocumentVersionSnapshot,
+  fromSnapshot: VersionSnapshot,
+  toSnapshot: VersionSnapshot,
   options: CompareVersionsOptions = {},
 ): Promise<VersionComparison> {
   await verifySnapshotIntegrity(fromSnapshot)

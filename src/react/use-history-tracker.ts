@@ -1,15 +1,12 @@
 import { useMemo, useSyncExternalStore } from 'react'
-import {
-  DocumentPersistenceError,
-  type DocumentPersistenceAdapter,
-} from '@scribo/core'
-import { OoxmlError } from '@scribo/ooxml'
 
 import type { AnchorVerificationResult } from '../anchors'
 import type { BlameOptions, DocumentBlame } from '../blame'
 import type { CompareVersionsOptions, VersionComparison } from '../compare'
 import { isTrackerRefusalError, toTrackerRefusalError } from '../errors'
+import { isOoxmlError } from '../formats/docx/ooxml-error'
 import type { TrackerRefusal, VersionAnchor } from '../schema'
+import { isVersionStoreErrorLike, type VersionStore } from '../storage'
 import {
   createHistoryTracker,
   type DocumentHistoryTracker,
@@ -64,10 +61,7 @@ function hasLoadedData(state: HistoryTrackerState): boolean {
 
 function expectedRefusalOf(error: unknown): TrackerRefusal | null {
   if (isTrackerRefusalError(error)) return error.refusal
-  if (
-    error instanceof DocumentPersistenceError ||
-    error instanceof OoxmlError
-  ) {
+  if (isVersionStoreErrorLike(error) || isOoxmlError(error)) {
     return toTrackerRefusalError(error).refusal
   }
   return null
@@ -260,7 +254,9 @@ export function createHistoryTrackerController({
 }
 
 export interface UseHistoryTrackerOptions {
-  readonly adapter?: DocumentPersistenceAdapter
+  readonly store?: VersionStore
+  /** Deprecated alias for `store`. */
+  readonly adapter?: VersionStore
   readonly tracker?: DocumentHistoryTracker
   readonly documentId: string
 }
@@ -285,19 +281,21 @@ export interface UseHistoryTrackerResult extends HistoryTrackerState {
 }
 
 export function useHistoryTracker({
+  store,
   adapter,
   tracker,
   documentId,
 }: UseHistoryTrackerOptions): UseHistoryTrackerResult {
   const resolvedTracker = useMemo(() => {
     if (tracker !== undefined) return tracker
-    if (adapter === undefined) {
+    const resolvedStore = store ?? adapter
+    if (resolvedStore === undefined) {
       throw new Error(
         'useHistoryTracker requires either a tracker or a persistence adapter.',
       )
     }
-    return createHistoryTracker(adapter)
-  }, [adapter, tracker])
+    return createHistoryTracker(resolvedStore)
+  }, [store, adapter, tracker])
   const controller = useMemo(
     () =>
       createHistoryTrackerController({

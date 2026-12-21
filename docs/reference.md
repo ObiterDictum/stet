@@ -2,8 +2,8 @@
 
 Scribo's legal document history tracker is a headless, UI-agnostic layer for
 preserving and explaining how a `.docx` document evolves across versions. It
-builds on immutable content-addressed `.docx` snapshots stored through
-`DocumentPersistenceAdapter` and adds linear history verification, semantic
+builds on immutable content-addressed `.docx` snapshots stored through the
+tracker-owned `VersionStore` and adds linear history verification, semantic
 comparison, paragraph and sentence attribution, restore-as-new-version, version
 anchors, and evidence links.
 
@@ -14,11 +14,14 @@ write to a newer version.
 
 Dependency direction: `@scribo/tracker` depends on the editor packages
 (`@scribo/contracts`, `@scribo/core`, and `@scribo/ooxml`), never the reverse.
-Within the tracker, the comparison, blame, and anchor analysis is format-neutral
-and does not import any `@scribo/*` module; only the Word converter under
-`formats/docx/` and the not-yet-migrated storage seam files import them. The
-editor packages do not import or depend on `@scribo/tracker`.
-`scripts/check-package-boundaries.mjs` enforces both boundaries.
+Within the tracker, comparison, blame, anchor analysis, storage, error
+normalisation, and the React controller are format-neutral and host-neutral and
+do not import any `@scribo/*` module. Only the Word converter under
+`formats/docx/` and the Scribo integration under `integrations/scribo/` import
+`@scribo/*`. The editor packages do not import or depend on `@scribo/tracker`.
+`scripts/check-package-boundaries.mjs` enforces both boundaries. The tracker
+package manifest keeps its `@scribo/*` dependencies because those two seams
+still bridge to Scribo packages; packaging changes are handled separately.
 
 ## 1. Overview and Goals
 
@@ -27,7 +30,7 @@ editor packages do not import or depend on `@scribo/tracker`.
   are never mutated after append.
 - **Strictly linear append-only history.** Every document has one root version
   and one ordered chain of versions. Saving and restoring only append.
-- **Semantic comparison.** Compare any two snapshots or adapter-held versions
+- **Semantic comparison.** Compare any two snapshots or store-held versions
   for paragraph text and formatting changes, table structure counts,
   tracked-change metadata, and changed non-story parts.
 - **Paragraph and sentence attribution.** Walk the verified chain from oldest to
@@ -47,16 +50,20 @@ editor packages do not import or depend on `@scribo/tracker`.
 
 ## 2. Package Architecture
 
-The tracker spans two existing packages plus the tracker package:
+The tracker owns its storage seam and lives in the tracker package:
 
-- `@scribo/core` owns the `DocumentPersistenceAdapter` seam.
 - `@scribo/tracker` owns serialisable Zod contracts for tracker metadata,
   refusals, anchors, and evidence links, the neutral document model and
-  converters, plus chain verification, comparison, blame, restore
-  orchestration, and anchor verification.
+  converters, the `VersionStore` persistence seam and in-memory store, plus
+  chain verification, comparison, blame, restore orchestration, and anchor
+  verification.
 - `@scribo/tracker/react` optionally exposes a headless React hook and
   controller over `@scribo/tracker`. React is an optional peer dependency; the
   main `@scribo/tracker` entry has no React import.
+- `@scribo/tracker` also ships `integrations/scribo`, which adapts Scribo's
+  `DocumentPersistenceAdapter` to `VersionStore` and maps its persistence errors.
+- `@scribo/core` retains its `DocumentPersistenceAdapter` for Scribo editor
+  hosts; the tracker reaches it only through `integrations/scribo`.
 
 ### `@scribo/tracker`: `schema.ts`
 
@@ -73,6 +80,9 @@ database dependencies:
   `redact`, `agent`, `comment`, or `audit`.
 - `VersionEvidenceLink` / `versionEvidenceLinkSchema` — `id`, `kind`, `anchor`,
   offset-aware ISO `createdAt`, and optional bounded `summary`.
+- `VersionLineage` / `versionLineageSchema` — the lineage fields the tracker
+  reads (`baseVersionId` and `versionId`) with extra fields preserved, so full
+  Scribo lineage objects pass through unchanged.
 - `DocumentVersionMetaWire` / `documentVersionMetaSchema` — `versionId`,
   `parentVersionId`, `contentHash`, `authorId`, `authorName`, `createdAt`,
   `reason`, optional `lineage`, optional `documentId`, optional
@@ -84,48 +94,64 @@ database dependencies:
 The tracker schemas own shapes only. They do not hash, parse packages, persist,
 or resolve identities.
 
-### `@scribo/core`: persistence seam ownership
+### `@scribo/tracker`: `storage.ts` persistence seam ownership
 
-`@scribo/core` owns the adapter interface and its supporting types:
+`@scribo/tracker` owns the storage interface and its supporting types:
 
-- `DocumentVersionMeta` — `versionId`, `parentVersionId`, `contentHash`,
-  `authorId`, `authorName`, `createdAt`, `reason`, optional `lineage`, and
-  optional `restoredFromVersionId` for restore provenance.
-- `DocumentVersionSnapshot` — `{ meta, bytes }`.
-- `SaveDocumentVersionInput` — `documentId`, `baseVersionId` (`null` for the
-  initial version), `bytes`, `reason`, optional `lineage`, `authorId`, and
-  `authorName`.
-- `RestoreDocumentVersionInput` — `documentId`, `targetVersionId`, `reason`,
-  optional `authorId`, `authorName`, and `expectedBaseVersionId`.
-- `DocumentPersistenceAdapter` — `loadVersion(documentId, versionId?)`
-  (defaults to the latest version when `versionId` is omitted), `saveVersion`,
-  `listVersions`, and `restoreVersion`.
-- `DocumentPersistenceError` — typed persistence error with code
-  `document_not_found`, `version_not_found`, or `stale_base_version`.
-- `InMemoryDocumentPersistenceOptions` and
-  `createInMemoryDocumentPersistenceAdapter(options?)` — append-only in-memory
-  adapter with configurable author defaults, clock, hash function, and version
-  ID allocator. It returns defensive copies, records `restoredFromVersionId` on
-  restores, and enforces `expectedBaseVersionId` atomically.
+- `VersionMeta` — `versionId`, `parentVersionId`, `contentHash`, `authorId`,
+  `authorName`, `createdAt`, `reason`, optional `lineage`, and optional
+  `restoredFromVersionId` for restore provenance.
+- `VersionSnapshot` — `{ meta, bytes }`.
+- `SaveVersionInput` — `documentId`, `baseVersionId` (`null` for the initial
+  version), `bytes`, `reason`, optional `lineage`, `authorId`, and `authorName`.
+- `RestoreVersionInput` — `documentId`, `targetVersionId`, `reason`, optional
+  `authorId`, `authorName`, and `expectedBaseVersionId`.
+- `VersionStore` — `loadVersion(documentId, versionId?)` (defaults to the latest
+  version when `versionId` is omitted), `saveVersion`, `listVersions`, and
+  `restoreVersion`.
+- `VersionStoreError` — typed storage error with code `document_not_found`,
+  `version_not_found`, or `stale_base_version`.
+- `isVersionStoreErrorLike(error)` — recognises a `VersionStoreError` or any
+  `Error` carrying one of those codes, including Scribo persistence errors,
+  without importing Scribo packages.
+- `InMemoryVersionStoreOptions` and `createInMemoryVersionStore(options?)` —
+  append-only in-memory store with configurable author defaults, clock, hash
+  function (defaulting to `sha256Hex`), and version ID allocator. It returns
+  defensive copies, records `restoredFromVersionId` on restores, and enforces
+  `expectedBaseVersionId` atomically.
 
-`@scribo/core` does not depend on `@scribo/tracker` and does not absorb
-comparison, blame, anchor, or evidence logic.
+The tracker storage types are structurally compatible with `@scribo/core`'s
+`DocumentPersistenceAdapter`, `DocumentVersionMeta`, `DocumentVersionSnapshot`,
+`SaveDocumentVersionInput`, `RestoreDocumentVersionInput`, and
+`DocumentPersistenceError`. A Scribo adapter can be passed directly wherever a
+`VersionStore` is expected without a wrapper because `DocumentVersionLineage`
+is assignable to `VersionLineage`; `integrations/scribo` additionally exposes
+`fromScriboPersistence(adapter)` to return a `VersionStore` whose thrown
+Scribo persistence errors are converted to `VersionStoreError`.
+
+`@scribo/core` keeps its own adapter and error types for Scribo editor hosts. It
+does not depend on `@scribo/tracker` and does not absorb comparison, blame,
+anchor, or evidence logic.
 
 ### `@scribo/tracker`: isolated tracker orchestration
 
 `@scribo/tracker` depends on `@scribo/contracts`, `@scribo/core`, and
-`@scribo/ooxml` only at its format and storage seams. Its main entry has no
-React, DOM, HTTP, auth, database, or Node-specific dependency; React is an
-optional peer used only by the `@scribo/tracker/react` subpath. Its top-level
-exports, grouped by module, are:
+`@scribo/ooxml` only inside `formats/docx/` and `integrations/scribo/`. Its main
+entry has no React, DOM, HTTP, auth, database, or Node-specific dependency;
+React is an optional peer used only by the `@scribo/tracker/react` subpath. Its
+top-level exports, grouped by module, are:
 
 - `schema.ts` — strict Zod schemas and inferred types `VersionHash`,
   `versionHashSchema`, `VersionLocator`, `versionLocatorSchema`,
   `VersionAnchor`, `versionAnchorSchema`, `VersionEvidenceKind`,
   `versionEvidenceKindSchema`, `VersionEvidenceLink`,
-  `versionEvidenceLinkSchema`, `DocumentVersionMetaWire`,
-  `documentVersionMetaSchema`, `TrackerRefusalCode`,
+  `versionEvidenceLinkSchema`, `VersionLineage`, `versionLineageSchema`,
+  `DocumentVersionMetaWire`, `documentVersionMetaSchema`, `TrackerRefusalCode`,
   `trackerRefusalCodeSchema`, `TrackerRefusal`, and `trackerRefusalSchema`.
+- `storage.ts` — `VersionMeta`, `VersionSnapshot`, `SaveVersionInput`,
+  `RestoreVersionInput`, `VersionStore`, `VersionStoreError`,
+  `isVersionStoreErrorLike`, `VersionStoreErrorCode`, `VersionStoreErrorLike`,
+  `InMemoryVersionStoreOptions`, and `createInMemoryVersionStore`.
 - `model.ts` — the neutral document model types `TrackedDocument`,
   `TrackedStory`, `TrackedParagraph`, `TrackedTable`, `TrackedRevision`,
   `TrackedRevisionKind`, `TrackedRevisionElementName`,
@@ -151,8 +177,9 @@ exports, grouped by module, are:
   `HistoryTrackerOptions`, `SaveTrackedVersionInput`,
   `RestoreTrackedVersionInput`, `RestoreResult`, and `DocumentHistoryTracker`.
 - `formats/docx` — `toTrackedDocument`, `docxFormat`,
-  `compareOoxmlDocuments`, and `verifyOoxmlAnchorLocator`.
+  `compareOoxmlDocuments`, `verifyOoxmlAnchorLocator`, and `isOoxmlError`.
 - `formats/markdown` — `markdownFormat` and `parseMarkdown`.
+- `integrations/scribo` — `fromScriboPersistence` and `toScriboLineage`.
 
 `verifyVersionChain`, `createVersionAnchor`, `verifyVersionAnchor`,
 `verifyAnchorLocator`, `verifyOoxmlAnchorLocator`, `compareDocuments`,
@@ -162,8 +189,10 @@ Persistence-backed operations, document format reading, snapshot parsing,
 `compareVersionSnapshots`, `blameVersionChain`, and `sha256Hex` are
 asynchronous.
 
-`createHistoryTracker(adapter: DocumentPersistenceAdapter, options?)` accepts
-optional `{ format?: DocumentFormat }` and returns a `DocumentHistoryTracker`:
+`createHistoryTracker(store: VersionStore, options?)` accepts optional
+`{ format?: DocumentFormat }` and returns a `DocumentHistoryTracker`. A Scribo
+`DocumentPersistenceAdapter` can be passed directly as the store because
+`VersionStore` is structurally compatible:
 
 ```ts
 interface DocumentHistoryTracker {
@@ -171,12 +200,12 @@ interface DocumentHistoryTracker {
   getAncestry(
     documentId: string,
     versionId?: string,
-  ): Promise<readonly DocumentVersionMeta[]>
+  ): Promise<readonly VersionMeta[]>
   loadVerifiedVersion(
     documentId: string,
     versionId?: string,
-  ): Promise<DocumentVersionSnapshot>
-  saveVersion(input: SaveTrackedVersionInput): Promise<DocumentVersionMeta>
+  ): Promise<VersionSnapshot>
+  saveVersion(input: SaveTrackedVersionInput): Promise<VersionMeta>
   restoreVersion(input: RestoreTrackedVersionInput): Promise<RestoreResult>
   compareVersions(
     documentId: string,
@@ -222,9 +251,9 @@ as a `TrackerRefusalError`.
 ### `@scribo/tracker/react`: optional headless hook and controller
 
 `@scribo/tracker/react` exports `useHistoryTracker` and
-`createHistoryTrackerController` over a host-provided
-`DocumentPersistenceAdapter` or an existing `DocumentHistoryTracker`, along with
-the types `HistoryTrackerStatus`, `HistoryTrackerState`, `RestoreHistoryInput`,
+`createHistoryTrackerController` over a host-provided `VersionStore` or an
+existing `DocumentHistoryTracker`, along with the types
+`HistoryTrackerStatus`, `HistoryTrackerState`, `RestoreHistoryInput`,
 `HistoryTrackerController`, `HistoryTrackerControllerOptions`,
 `UseHistoryTrackerOptions`, and `UseHistoryTrackerResult`. React is an optional
 peer dependency of `@scribo/tracker`, and the main `@scribo/tracker` entry does
@@ -243,9 +272,10 @@ not import React.
 - Expected tracker, persistence, and OOXML errors are normalised into
   `state.error`. Unexpected runtime errors clear the loading state and are
   rethrown rather than masked as refusals.
-- `useHistoryTracker` accepts `{ documentId, adapter?, tracker? }`, requires one
-  of `adapter` or `tracker`, and returns state plus bound actions via
-  `useSyncExternalStore`. It renders no markup.
+- `useHistoryTracker` accepts `{ documentId, store?, tracker? }`, requires one
+  of `store` or `tracker`, and returns state plus bound actions via
+  `useSyncExternalStore`. `adapter` remains as a deprecated alias for `store`.
+  It renders no markup.
 
 ## Document formats
 
@@ -293,13 +323,11 @@ All functions that read document bytes — `compareVersionSnapshots`,
 existing Word callers and results are unchanged. `createHistoryTracker` accepts
 `{ format?: DocumentFormat }` as its second argument.
 
-The tracker's analysis modules do not import `@scribo/ooxml`,
-`@scribo/contracts`, or any other `@scribo/*` module. Only files under
-`formats/docx/` plus the not-yet-migrated storage seam files `chain.ts`,
-`tracker.ts`, `errors.ts`, and `react/**` are allowed to import editor packages;
-`scripts/check-package-boundaries.mjs` enforces this rule and the rule that
-editor packages never import `@scribo/tracker`. The storage allowlist is
-expected to shrink as the persistence seam moves out of the tracker.
+The tracker's analysis and storage modules do not import `@scribo/ooxml`,
+`@scribo/contracts`, `@scribo/core`, or any other `@scribo/*` module. Only files
+under `formats/docx/` and `integrations/scribo/` are allowed to import editor
+packages; `scripts/check-package-boundaries.mjs` enforces this rule and the rule
+that editor packages never import `@scribo/tracker`.
 
 ## 3. Data Model and Linear Append-Only Invariants
 
@@ -338,7 +366,7 @@ atomically. The tracker independently verifies the resulting chain.
 ### `verifyVersionChain`
 
 ```ts
-verifyVersionChain(versions: readonly DocumentVersionMeta[]): VersionChainReport
+verifyVersionChain(versions: readonly VersionMeta[]): VersionChainReport
 ```
 
 `verifyVersionChain` is a synchronous pure function. It performs no I/O and
@@ -350,9 +378,9 @@ latestVersionId: null, ordered: [], issues: [] }`.
 - Structural problems produce `invalid_lineage` issues; duplicate IDs produce
   `version_id_conflict`.
 - `ordered` is derived from parent links, even when the input is unsorted.
-- Missing documents are not represented by an empty input here; adapter calls
-  throw `DocumentPersistenceError('document_not_found')`, which tracker methods
-  convert to a `document_not_found` refusal.
+- Missing documents are not represented by an empty input here; store calls
+  throw `VersionStoreError('document_not_found')` or a compatible host error,
+  which tracker methods convert to a `document_not_found` refusal.
 
 Companion chain helpers:
 
@@ -403,7 +431,7 @@ Flow:
    determine `identicalContent`.
 5. If identical and either refusal flag is true, raise `identical_content` and
    append nothing.
-6. Otherwise call `adapter.restoreVersion(...)`. The adapter copies the target
+6. Otherwise call `store.restoreVersion(...)`. The store copies the target
    bytes, reuses the target `contentHash`, assigns a fresh `versionId`, points
    `parentVersionId` at the previous latest version, and records
    `restoredFromVersionId` naming the target.
@@ -431,8 +459,8 @@ compareOoxmlDocuments(
 ): VersionComparison
 
 compareVersionSnapshots(
-  fromSnapshot: DocumentVersionSnapshot,
-  toSnapshot: DocumentVersionSnapshot,
+  fromSnapshot: VersionSnapshot,
+  toSnapshot: VersionSnapshot,
   options?: CompareVersionsOptions,
 ): Promise<VersionComparison>
 
@@ -454,7 +482,7 @@ thin Word wrapper that converts both parsed documents with `toTrackedDocument`
 before calling `compareDocuments`. `compareVersionSnapshots` verifies both
 snapshot hashes, reads both documents through `options.format ?? docxFormat`,
 short-circuits byte-identical snapshots, and reports both version IDs and
-content hashes. `compareVersions` verifies the adapter's linear chain, loads
+content hashes. `compareVersions` verifies the store's linear chain, loads
 both verified versions, and delegates to snapshot comparison with the tracker's
 configured format. Comparison is directional: `from` is before and `to` is
 after. Comparison never mutates snapshots or persistence.
@@ -537,7 +565,7 @@ cell-level.
 splitParagraphSentences(text: string): readonly SentenceSpan[]
 
 blameVersionChain(
-  snapshots: readonly DocumentVersionSnapshot[],
+  snapshots: readonly VersionSnapshot[],
   options?: BlameOptions,
 ): Promise<DocumentBlame>
 
@@ -653,7 +681,7 @@ metadata-only:
 ```ts
 verifyVersionAnchor(
   anchor: VersionAnchor,
-  versions: readonly DocumentVersionMeta[],
+  versions: readonly VersionMeta[],
   options?: { readonly documentId?: string },
 ): AnchorVerificationResult
 ```
@@ -677,7 +705,7 @@ Failures return `unresolvable_identity` with locator context.
 `tracker.verifyAnchor(anchor, options?)` is async and performs full
 verification:
 
-1. List versions for `anchor.documentId`, converting expected adapter failures
+1. List versions for `anchor.documentId`, converting expected store failures
    into `{ valid: false, refusal }`.
 2. Run `verifyVersionAnchor` metadata validation.
 3. Load the anchored snapshot through `loadVerifiedVersion`, verifying chain
@@ -722,7 +750,7 @@ optional message and context.
 - `stale_base_version` — a save's `baseVersionId` or a restore's
   `expectedBaseVersionId` does not match the latest version.
 - `invalid_lineage` — invalid chain structure, lineage mismatch, invalid restore
-  provenance, or inconsistent adapter restore topology.
+  provenance, or inconsistent store restore topology.
 - `invalid_package` — snapshot bytes are not a valid `.docx`/OOXML package or
   text package parsing failed.
 - `integrity_mismatch` — hash, loaded metadata, or restore content disagrees
@@ -744,10 +772,10 @@ optional message and context.
 Error normalisation:
 
 - `toTrackerRefusalError(error, context?)` returns an existing
-  `TrackerRefusalError`, maps `DocumentPersistenceError` codes one-to-one, maps
-  `DocumentFormatError` to `invalid_package`, maps `OoxmlError` codes to
-  `invalid_package`, `unresolvable_identity`, or `unsupported_construct`, and
-  rethrows any other error unchanged.
+  `TrackerRefusalError`, maps `VersionStoreError` and compatible errors
+  recognised by `isVersionStoreErrorLike` one-to-one, maps `DocumentFormatError`
+  and `OoxmlError` codes to `invalid_package`, `unresolvable_identity`, or
+  `unsupported_construct`, and rethrows any other error unchanged.
 - `asTrackerRefusalError(error, context?)` performs the same conversion for
   expected error types and returns `null` for unexpected errors.
 - `isTrackerRefusalError(error)` narrows to `TrackerRefusalError`.
@@ -764,12 +792,13 @@ Scribo remains headless and stateless. The host owns:
 - **History UI.** Version timelines, labels, comparison rendering, restore
   confirmation, conflict recovery, localization, and accessibility. The host
   consumes tracker output and never fabricates provenance.
-- **Persistence.** Implementing `DocumentPersistenceAdapter` with transactional
-  append-only writes, atomic optimistic concurrency, unique IDs, immutable blob
-  storage, tenant isolation, retention, and migrations. The adapter records
+- **Persistence.** Implementing `VersionStore` with transactional append-only
+  writes, atomic optimistic concurrency, unique IDs, immutable blob storage,
+  tenant isolation, retention, and migrations. The store records
   `restoredFromVersionId` on restores and enforces `expectedBaseVersionId`.
-  Hosts can persist and transmit metadata using the `@scribo/tracker`
-  schemas.
+  Scribo hosts can bridge their `DocumentPersistenceAdapter` through
+  `fromScriboPersistence`. Hosts can persist and transmit metadata using the
+  `@scribo/tracker` schemas.
 - **Identity and access.** Resolving the acting identity, enforcing
   permissions, recording audit logs, and supplying any future identity resolver
   for tracked-change author names. Mapping recorded author names to known
@@ -791,5 +820,6 @@ Current extensions intentionally left to hosts or future work:
 
 No Scribo package performs network I/O, reads credentials, writes database
 rows, renders UI, or resolves product authorization. Hosts integrate through
-`DocumentPersistenceAdapter`, `VersionAnchor`, `VersionEvidenceLink`, and the
-public `@scribo/tracker` APIs.
+`VersionStore`, `VersionAnchor`, `VersionEvidenceLink`, and the public
+`@scribo/tracker` APIs; Scribo hosts may bridge `DocumentPersistenceAdapter`
+with `fromScriboPersistence`.

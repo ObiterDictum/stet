@@ -2,8 +2,6 @@ import { describe, expect, it } from 'bun:test'
 import {
   DocumentPersistenceError,
   createInMemoryDocumentPersistenceAdapter,
-  type DocumentPersistenceAdapter,
-  type DocumentVersionMeta,
 } from '@scribo/core'
 import { OoxmlError } from '@scribo/ooxml'
 
@@ -12,6 +10,10 @@ import type { BlameOptions, DocumentBlame } from '../blame'
 import type { CompareVersionsOptions, VersionComparison } from '../compare'
 import { TrackerRefusalError } from '../errors'
 import type { VersionAnchor } from '../schema'
+import type {
+  VersionMeta as DocumentVersionMeta,
+  VersionStore,
+} from '../storage'
 import {
   createHistoryTracker,
   type DocumentHistoryTracker,
@@ -539,7 +541,7 @@ describe('history tracker controller', () => {
     const contentHash = await sha256Hex(invalidBytes)
     const firstMeta = metaOf('ver_1', null, contentHash)
     const secondMeta = metaOf('ver_2', 'ver_1', contentHash)
-    const adapter: DocumentPersistenceAdapter = {
+    const adapter: VersionStore = {
       loadVersion: async (_documentId, versionId) => ({
         meta: versionId === secondMeta.versionId ? secondMeta : firstMeta,
         bytes: new Uint8Array(invalidBytes),

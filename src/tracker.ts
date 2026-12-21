@@ -1,12 +1,3 @@
-import type { DocumentVersionLineage } from '@scribo/contracts'
-import type {
-  DocumentPersistenceAdapter,
-  DocumentVersionMeta,
-  DocumentVersionSnapshot,
-  RestoreDocumentVersionInput,
-  SaveDocumentVersionInput,
-} from '@scribo/core'
-
 import {
   verifyAnchorLocator,
   verifyVersionAnchor,
@@ -38,11 +29,18 @@ import {
   type DocumentFormat,
   type TrackedDocument,
 } from './model'
-import type { TrackerRefusal, VersionAnchor } from './schema'
+import type { TrackerRefusal, VersionAnchor, VersionLineage } from './schema'
+import type {
+  RestoreVersionInput,
+  SaveVersionInput,
+  VersionMeta,
+  VersionSnapshot,
+  VersionStore,
+} from './storage'
 
 export type HistoryListing = {
   readonly documentId: string
-  readonly versions: readonly DocumentVersionMeta[]
+  readonly versions: readonly VersionMeta[]
   readonly rootVersionId: string | null
   readonly latestVersionId: string | null
   readonly isValid: boolean
@@ -55,7 +53,7 @@ export type SaveTrackedVersionInput = {
   readonly baseVersionId: string | null
   readonly bytes: Uint8Array
   readonly reason: string | null
-  readonly lineage?: DocumentVersionLineage
+  readonly lineage?: VersionLineage
   readonly authorId?: string
   readonly authorName?: string
 }
@@ -72,7 +70,7 @@ export type RestoreTrackedVersionInput = {
 }
 
 export type RestoreResult = {
-  readonly meta: DocumentVersionMeta
+  readonly meta: VersionMeta
   readonly targetVersionId: string
   readonly restoredFromVersionId: string
   readonly previousLatestVersionId: string | null
@@ -89,12 +87,12 @@ export interface DocumentHistoryTracker {
   getAncestry(
     documentId: string,
     versionId?: string,
-  ): Promise<readonly DocumentVersionMeta[]>
+  ): Promise<readonly VersionMeta[]>
   loadVerifiedVersion(
     documentId: string,
     versionId?: string,
-  ): Promise<DocumentVersionSnapshot>
-  saveVersion(input: SaveTrackedVersionInput): Promise<DocumentVersionMeta>
+  ): Promise<VersionSnapshot>
+  saveVersion(input: SaveTrackedVersionInput): Promise<VersionMeta>
   restoreVersion(input: RestoreTrackedVersionInput): Promise<RestoreResult>
   compareVersions(
     documentId: string,
@@ -137,12 +135,12 @@ function throwInvalidChain(report: VersionChainReport): void {
 }
 
 async function loadSnapshot(
-  adapter: DocumentPersistenceAdapter,
+  store: VersionStore,
   documentId: string,
   versionId?: string,
-): Promise<DocumentVersionSnapshot> {
+): Promise<VersionSnapshot> {
   try {
-    return await adapter.loadVersion(documentId, versionId)
+    return await store.loadVersion(documentId, versionId)
   } catch (error) {
     throw toTrackerRefusalError(
       error,
@@ -151,24 +149,24 @@ async function loadSnapshot(
   }
 }
 
-async function loadAdapterVersions(
-  adapter: DocumentPersistenceAdapter,
+async function loadStoreVersions(
+  store: VersionStore,
   documentId: string,
-): Promise<readonly DocumentVersionMeta[]> {
+): Promise<readonly VersionMeta[]> {
   try {
-    return await adapter.listVersions(documentId)
+    return await store.listVersions(documentId)
   } catch (error) {
     throw toTrackerRefusalError(error)
   }
 }
 
 export function createHistoryTracker(
-  adapter: DocumentPersistenceAdapter,
+  store: VersionStore,
   options: HistoryTrackerOptions = {},
 ): DocumentHistoryTracker {
   const format = options.format ?? docxFormat
   async function listHistory(documentId: string): Promise<HistoryListing> {
-    const rawVersions = await loadAdapterVersions(adapter, documentId)
+    const rawVersions = await loadStoreVersions(store, documentId)
     const report = verifyVersionChain(rawVersions)
     return {
       documentId,
@@ -184,7 +182,7 @@ export function createHistoryTracker(
   async function getAncestry(
     documentId: string,
     versionId?: string,
-  ): Promise<readonly DocumentVersionMeta[]> {
+  ): Promise<readonly VersionMeta[]> {
     const listing = await listHistory(documentId)
     throwInvalidChain(listing.report)
     const targetVersionId = versionId ?? listing.latestVersionId
@@ -200,7 +198,7 @@ export function createHistoryTracker(
   async function loadVerifiedVersion(
     documentId: string,
     versionId?: string,
-  ): Promise<DocumentVersionSnapshot> {
+  ): Promise<VersionSnapshot> {
     const listing = await listHistory(documentId)
     throwInvalidChain(listing.report)
     const resolvedVersionId = versionId ?? listing.latestVersionId
@@ -220,7 +218,7 @@ export function createHistoryTracker(
         { versionId: resolvedVersionId },
       )
     }
-    const snapshot = await loadSnapshot(adapter, documentId, resolvedVersionId)
+    const snapshot = await loadSnapshot(store, documentId, resolvedVersionId)
     if (snapshot.meta.versionId !== expectedMeta.versionId) {
       throw new TrackerRefusalError(
         'integrity_mismatch',
@@ -235,7 +233,7 @@ export function createHistoryTracker(
         { versionId: snapshot.meta.versionId },
       )
     }
-    const metaWithDocument = snapshot.meta as DocumentVersionMeta & {
+    const metaWithDocument = snapshot.meta as VersionMeta & {
       readonly documentId?: unknown
     }
     if (
@@ -254,7 +252,7 @@ export function createHistoryTracker(
 
   async function saveVersion(
     input: SaveTrackedVersionInput,
-  ): Promise<DocumentVersionMeta> {
+  ): Promise<VersionMeta> {
     if (
       input.lineage !== undefined &&
       input.lineage.baseVersionId !== input.baseVersionId
@@ -264,7 +262,7 @@ export function createHistoryTracker(
         `Version lineage base ${input.lineage.baseVersionId} does not match the requested base ${String(input.baseVersionId)}.`,
       )
     }
-    const adapterInput: SaveDocumentVersionInput = {
+    const storeInput: SaveVersionInput = {
       documentId: input.documentId,
       baseVersionId: input.baseVersionId,
       bytes: input.bytes,
@@ -276,7 +274,7 @@ export function createHistoryTracker(
         : { authorName: input.authorName }),
     }
     try {
-      return await adapter.saveVersion(adapterInput)
+      return await store.saveVersion(storeInput)
     } catch (error) {
       throw toTrackerRefusalError(error)
     }
@@ -311,7 +309,7 @@ export function createHistoryTracker(
     }
 
     const targetSnapshot = await loadSnapshot(
-      adapter,
+      store,
       input.documentId,
       input.targetVersionId,
     )
@@ -345,7 +343,7 @@ export function createHistoryTracker(
       )
     }
 
-    const restoreInput: RestoreDocumentVersionInput = {
+    const restoreInput: RestoreVersionInput = {
       documentId: input.documentId,
       targetVersionId: input.targetVersionId,
       reason: input.reason,
@@ -357,9 +355,9 @@ export function createHistoryTracker(
         ? {}
         : { expectedBaseVersionId: input.expectedBaseVersionId }),
     }
-    let meta: DocumentVersionMeta
+    let meta: VersionMeta
     try {
-      meta = await adapter.restoreVersion(restoreInput)
+      meta = await store.restoreVersion(restoreInput)
     } catch (error) {
       throw toTrackerRefusalError(error)
     }
@@ -409,7 +407,7 @@ export function createHistoryTracker(
     toVersionId: string,
     options?: CompareVersionsOptions,
   ): Promise<VersionComparison> {
-    const versions = await loadAdapterVersions(adapter, documentId)
+    const versions = await loadStoreVersions(store, documentId)
     assertValidVersionChain(versions)
     const fromSnapshot = await loadVerifiedVersion(documentId, fromVersionId)
     const toSnapshot = await loadVerifiedVersion(documentId, toVersionId)
@@ -434,9 +432,9 @@ export function createHistoryTracker(
       })
     }
     const ancestry = getVersionAncestry(listing.versions, targetVersionId)
-    const snapshots: DocumentVersionSnapshot[] = []
+    const snapshots: VersionSnapshot[] = []
     for (const meta of ancestry) {
-      const snapshot = await loadSnapshot(adapter, documentId, meta.versionId)
+      const snapshot = await loadSnapshot(store, documentId, meta.versionId)
       if (
         snapshot.meta.versionId !== meta.versionId ||
         snapshot.meta.contentHash !== meta.contentHash
@@ -516,9 +514,9 @@ export function createHistoryTracker(
     anchor: VersionAnchor,
     options?: { readonly documentId?: string },
   ): Promise<AnchorVerificationResult> {
-    let versions: readonly DocumentVersionMeta[]
+    let versions: readonly VersionMeta[]
     try {
-      versions = await adapter.listVersions(anchor.documentId)
+      versions = await store.listVersions(anchor.documentId)
     } catch (error) {
       const mapped =
         error instanceof TrackerRefusalError
@@ -529,7 +527,7 @@ export function createHistoryTracker(
     const verified = verifyVersionAnchor(anchor, versions, options)
     if (!verified.valid) return verified
 
-    let snapshot: DocumentVersionSnapshot
+    let snapshot: VersionSnapshot
     try {
       snapshot = await loadVerifiedVersion(anchor.documentId, anchor.versionId)
     } catch (error) {

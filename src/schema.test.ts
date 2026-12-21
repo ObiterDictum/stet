@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 
+import { documentVersionLineageSchema } from '@scribo/contracts'
+
 import {
   documentVersionMetaSchema,
   trackerRefusalCodeSchema,
@@ -128,6 +130,54 @@ describe('document tracker contracts', () => {
     expect(
       documentVersionMetaSchema.safeParse({ ...extended, versionNumber: 0 })
         .success,
+    ).toBe(false)
+  })
+
+  it('accepts full Scribo lineage objects and validates tracker-read lineage fields', () => {
+    const meta = {
+      versionId: 'ver_2',
+      parentVersionId: 'ver_1',
+      contentHash: HASH,
+      authorId: 'usr_1',
+      authorName: 'Author',
+      createdAt: '2026-01-01T12:00:00.000Z',
+      reason: null,
+    }
+    const lineage = documentVersionLineageSchema.parse({
+      version: 1,
+      baseVersionId: 'ver_1',
+      versionId: 'ver_2',
+      acceptedOperations: [0],
+      paragraphs: [
+        {
+          fromParagraphId: null,
+          toParagraphId: 'para_1',
+          runs: [
+            {
+              runIndex: 0,
+              segments: [{ fromRunId: null, fromOffset: 0, toOffset: 5 }],
+            },
+          ],
+        },
+      ],
+      reversals: [
+        {
+          operation: 0,
+          fromRunId: null,
+          fromParagraphId: 'para_1',
+          rejectOoxmlIds: ['r1'],
+        },
+      ],
+    })
+    expect(documentVersionMetaSchema.parse({ ...meta, lineage })).toEqual({
+      ...meta,
+      lineage,
+    })
+    expect(
+      documentVersionMetaSchema.safeParse({
+        ...meta,
+        lineage: { version: 1, versionId: 'ver_2', paragraphs: [] },
+      }).success,
     ).toBe(false)
   })
 

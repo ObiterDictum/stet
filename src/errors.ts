@@ -1,12 +1,11 @@
-import { DocumentPersistenceError } from '@scribo/core'
-import { OoxmlError, type OoxmlErrorCode } from '@scribo/ooxml'
-
+import { isOoxmlError } from './formats/docx/ooxml-error'
 import { DocumentFormatError } from './model'
 import {
   trackerRefusalSchema,
   type TrackerRefusal,
   type TrackerRefusalCode,
 } from './schema'
+import { isVersionStoreErrorLike } from './storage'
 
 export type TrackerRefusalContext = {
   readonly versionId?: string
@@ -112,7 +111,7 @@ export function isTrackerRefusalError(
   return error instanceof TrackerRefusalError
 }
 
-function ooxmlRefusalCode(code: OoxmlErrorCode): TrackerRefusalCode {
+function ooxmlRefusalCode(code: string | undefined): TrackerRefusalCode {
   switch (code) {
     case 'invalid-package':
     case 'package-limits-exceeded':
@@ -129,6 +128,8 @@ function ooxmlRefusalCode(code: OoxmlErrorCode): TrackerRefusalCode {
     case 'comment-export-failed':
     case 'serialisation-failed':
       return 'unsupported_construct'
+    default:
+      return 'invalid_package'
   }
 }
 
@@ -138,21 +139,19 @@ export function toTrackerRefusalError(
 ): TrackerRefusalError {
   if (error instanceof TrackerRefusalError) return error
 
-  if (error instanceof DocumentPersistenceError) {
-    const code: TrackerRefusalCode =
-      error.code === 'document_not_found'
-        ? 'document_not_found'
-        : error.code === 'version_not_found'
-          ? 'version_not_found'
-          : 'stale_base_version'
-    return new TrackerRefusalError(code, error.message, context)
+  if (isVersionStoreErrorLike(error)) {
+    return new TrackerRefusalError(error.code, error.message, context)
   }
 
   if (error instanceof DocumentFormatError) {
-    return new TrackerRefusalError('invalid_package', error.message, context)
+    return new TrackerRefusalError(
+      ooxmlRefusalCode(error.code),
+      error.message,
+      context,
+    )
   }
 
-  if (error instanceof OoxmlError) {
+  if (isOoxmlError(error)) {
     return new TrackerRefusalError(
       ooxmlRefusalCode(error.code),
       error.message,
@@ -169,9 +168,9 @@ export function asTrackerRefusalError(
 ): TrackerRefusalError | null {
   if (
     error instanceof TrackerRefusalError ||
-    error instanceof DocumentPersistenceError ||
+    isVersionStoreErrorLike(error) ||
     error instanceof DocumentFormatError ||
-    error instanceof OoxmlError
+    isOoxmlError(error)
   ) {
     return toTrackerRefusalError(error, context)
   }
