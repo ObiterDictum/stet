@@ -1,0 +1,110 @@
+import { z } from 'zod'
+
+import { documentVersionLineageSchema } from '@scribo/contracts'
+
+const trackerIdSchema = z.string().min(1).max(255)
+
+export const versionHashSchema = z
+  .string()
+  .regex(
+    /^[0-9a-f]{64}$/,
+    'A version hash must be a lowercase hex SHA-256 digest.',
+  )
+export type VersionHash = z.infer<typeof versionHashSchema>
+
+export const versionLocatorSchema = z
+  .object({
+    storyPartName: trackerIdSchema.optional(),
+    paragraphId: trackerIdSchema.optional(),
+    sentenceIndex: z.number().int().nonnegative().optional(),
+    startOffset: z.number().int().nonnegative().optional(),
+    endOffset: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+  .refine(
+    (locator) =>
+      locator.startOffset === undefined ||
+      locator.endOffset === undefined ||
+      locator.endOffset >= locator.startOffset,
+    {
+      path: ['endOffset'],
+      message: 'A locator end offset must not precede its start offset.',
+    },
+  )
+export type VersionLocator = z.infer<typeof versionLocatorSchema>
+
+export const versionAnchorSchema = z
+  .object({
+    documentId: trackerIdSchema,
+    versionId: trackerIdSchema,
+    contentHash: versionHashSchema,
+    locator: versionLocatorSchema.optional(),
+  })
+  .strict()
+export type VersionAnchor = z.infer<typeof versionAnchorSchema>
+
+export const versionEvidenceKindSchema = z.enum([
+  'verify',
+  'redact',
+  'agent',
+  'comment',
+  'audit',
+])
+export type VersionEvidenceKind = z.infer<typeof versionEvidenceKindSchema>
+
+export const versionEvidenceLinkSchema = z
+  .object({
+    id: trackerIdSchema,
+    kind: versionEvidenceKindSchema,
+    anchor: versionAnchorSchema,
+    createdAt: z.string().datetime({ offset: true }),
+    summary: z.string().max(10_000).optional(),
+  })
+  .strict()
+export type VersionEvidenceLink = z.infer<typeof versionEvidenceLinkSchema>
+
+export const documentVersionMetaSchema = z
+  .object({
+    versionId: trackerIdSchema,
+    parentVersionId: trackerIdSchema.nullable(),
+    contentHash: versionHashSchema,
+    authorId: trackerIdSchema,
+    authorName: z.string().min(1).max(1_000),
+    createdAt: z.string().datetime({ offset: true }),
+    reason: z.string().max(10_000).nullable(),
+    lineage: documentVersionLineageSchema.optional(),
+    documentId: trackerIdSchema.optional(),
+    versionNumber: z.number().int().positive().optional(),
+    restoredFromVersionId: trackerIdSchema.optional(),
+  })
+  .strict()
+export type DocumentVersionMetaWire = z.infer<typeof documentVersionMetaSchema>
+
+export const trackerRefusalCodeSchema = z.enum([
+  'document_not_found',
+  'version_not_found',
+  'stale_base_version',
+  'invalid_lineage',
+  'invalid_package',
+  'integrity_mismatch',
+  'unsupported_construct',
+  'unresolvable_identity',
+  'ambiguous_identity',
+  'missing_property_snapshot',
+  'identical_content',
+  'anchor_mismatch',
+  'version_id_conflict',
+])
+export type TrackerRefusalCode = z.infer<typeof trackerRefusalCodeSchema>
+
+export const trackerRefusalSchema = z
+  .object({
+    code: trackerRefusalCodeSchema,
+    message: z.string().min(1).max(10_000),
+    versionId: trackerIdSchema.optional(),
+    partName: trackerIdSchema.optional(),
+    paragraphId: trackerIdSchema.optional(),
+    detail: z.string().max(10_000).optional(),
+  })
+  .strict()
+export type TrackerRefusal = z.infer<typeof trackerRefusalSchema>

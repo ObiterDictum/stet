@@ -1,0 +1,33 @@
+{
+  "name": "@scribo/tracker",
+  "version": "0.0.0",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./react": "./src/react/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test --isolate --preload ../../scripts/test/vitest-compat.ts"
+  },
+  "dependencies": {
+    "@scribo/contracts": "workspace:*",
+    "@scribo/core": "workspace:*",
+    "@scribo/ooxml": "workspace:*",
+    "zod": "^4.3.6"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.2",
+    "react": "^19.2.2"
+  }
+}

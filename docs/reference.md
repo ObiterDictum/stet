@@ -1,0 +1,711 @@
+# Scribo Legal Document History Tracker
+
+Scribo's legal document history tracker is a headless, UI-agnostic layer for
+preserving and explaining how a `.docx` document evolves across versions. It
+builds on immutable content-addressed `.docx` snapshots stored through
+`DocumentPersistenceAdapter` and adds linear history verification, semantic
+comparison, paragraph and sentence attribution, restore-as-new-version, version
+anchors, and evidence links.
+
+Every operation either returns structured verified output or fails with a typed
+`TrackerRefusalError`. The tracker never guesses authorship, silently drops an
+unrecognised construct, rewrites an earlier version, or silently retargets a
+write to a newer version.
+
+Dependency direction: `@scribo/tracker` depends on the editor packages
+(`@scribo/contracts`, `@scribo/core`, and `@scribo/ooxml`), never the reverse.
+The editor packages do not import or depend on `@scribo/tracker`, and
+`scripts/check-package-boundaries.mjs` enforces that boundary.
+
+## 1. Overview and Goals
+
+- **Immutable content-addressed versions.** Each version stores exact `.docx`
+  bytes and a SHA-256 `contentHash` over those bytes. Stored bytes and metadata
+  are never mutated after append.
+- **Strictly linear append-only history.** Every document has one root version
+  and one ordered chain of versions. Saving and restoring only append.
+- **Semantic comparison.** Compare any two snapshots or adapter-held versions
+  for paragraph text and formatting changes, table structure counts,
+  tracked-change metadata, and changed non-story parts.
+- **Paragraph and sentence attribution.** Walk the verified chain from oldest to
+  latest and explain which version or tracked change introduced current
+  content.
+- **Restore as a new version.** Restoring an earlier version copies its bytes
+  and `contentHash` into a newly appended version, preserving a full audit
+  trail.
+- **Version anchors and evidence links.** An anchor binds a document version,
+  its `contentHash`, and an optional locator to immutable content.
+- **Explicit refuse-over-guess semantics.** Invalid lineage, package failures,
+  integrity failures, stale writes, ambiguous identities, and unsupported
+  constructs produce typed refusals or explicit unresolved markers.
+- **UI-agnostic integration.** The tracker has no React, DOM, HTTP, auth, or
+  database dependency. Hosts supply persistence and identity context and own all
+  product surfaces.
+
+## 2. Package Architecture
+
+The tracker spans two existing packages plus the tracker package:
+
+- `@scribo/core` owns the `DocumentPersistenceAdapter` seam.
+- `@scribo/tracker` owns serialisable Zod contracts for tracker metadata,
+  refusals, anchors, and evidence links, plus chain verification, comparison,
+  blame, restore orchestration, and anchor verification.
+- `@scribo/tracker/react` optionally exposes a headless React hook and
+  controller over `@scribo/tracker`. React is an optional peer dependency; the
+  main `@scribo/tracker` entry has no React import.
+
+### `@scribo/tracker`: `schema.ts`
+
+Strict Zod schemas and inferred types with no DOM, React, Node, auth, or
+database dependencies:
+
+- `VersionHash` / `versionHashSchema` — lowercase hexadecimal SHA-256 digest.
+- `VersionLocator` / `versionLocatorSchema` — optional `storyPartName`,
+  `paragraphId`, `sentenceIndex`, `startOffset`, and `endOffset`. Offsets are
+  non-negative integers and `endOffset` cannot precede `startOffset`.
+- `VersionAnchor` / `versionAnchorSchema` — `documentId`, `versionId`,
+  `contentHash`, and optional `locator`.
+- `VersionEvidenceKind` / `versionEvidenceKindSchema` — one of `verify`,
+  `redact`, `agent`, `comment`, or `audit`.
+- `VersionEvidenceLink` / `versionEvidenceLinkSchema` — `id`, `kind`, `anchor`,
+  offset-aware ISO `createdAt`, and optional bounded `summary`.
+- `DocumentVersionMetaWire` / `documentVersionMetaSchema` — `versionId`,
+  `parentVersionId`, `contentHash`, `authorId`, `authorName`, `createdAt`,
+  `reason`, optional `lineage`, optional `documentId`, optional
+  `versionNumber`, and optional `restoredFromVersionId`.
+- `TrackerRefusalCode` / `trackerRefusalCodeSchema` — closed refusal code union.
+- `TrackerRefusal` / `trackerRefusalSchema` — `code`, non-empty `message`, and
+  optional `versionId`, `partName`, `paragraphId`, and `detail`.
+
+The tracker schemas own shapes only. They do not hash, parse packages, persist,
+or resolve identities.
+
+### `@scribo/core`: persistence seam ownership
+
+`@scribo/core` owns the adapter interface and its supporting types:
+
+- `DocumentVersionMeta` — `versionId`, `parentVersionId`, `contentHash`,
+  `authorId`, `authorName`, `createdAt`, `reason`, optional `lineage`, and
+  optional `restoredFromVersionId` for restore provenance.
+- `DocumentVersionSnapshot` — `{ meta, bytes }`.
+- `SaveDocumentVersionInput` — `documentId`, `baseVersionId` (`null` for the
+  initial version), `bytes`, `reason`, optional `lineage`, `authorId`, and
+  `authorName`.
+- `RestoreDocumentVersionInput` — `documentId`, `targetVersionId`, `reason`,
+  optional `authorId`, `authorName`, and `expectedBaseVersionId`.
+- `DocumentPersistenceAdapter` — `loadVersion(documentId, versionId?)`
+  (defaults to the latest version when `versionId` is omitted), `saveVersion`,
+  `listVersions`, and `restoreVersion`.
+- `DocumentPersistenceError` — typed persistence error with code
+  `document_not_found`, `version_not_found`, or `stale_base_version`.
+- `InMemoryDocumentPersistenceOptions` and
+  `createInMemoryDocumentPersistenceAdapter(options?)` — append-only in-memory
+  adapter with configurable author defaults, clock, hash function, and version
+  ID allocator. It returns defensive copies, records `restoredFromVersionId` on
+  restores, and enforces `expectedBaseVersionId` atomically.
+
+`@scribo/core` does not depend on `@scribo/tracker` and does not absorb
+comparison, blame, anchor, or evidence logic.
+
+### `@scribo/tracker`: isolated tracker orchestration
+
+`@scribo/tracker` depends on `@scribo/contracts`, `@scribo/core`, and
+`@scribo/ooxml`. Its main entry has no React, DOM, HTTP, auth, database, or
+Node-specific dependency; React is an optional peer used only by the
+`@scribo/tracker/react` subpath. Its top-level exports, grouped by module, are:
+
+- `schema.ts` — strict Zod schemas and inferred types `VersionHash`,
+  `versionHashSchema`, `VersionLocator`, `versionLocatorSchema`,
+  `VersionAnchor`, `versionAnchorSchema`, `VersionEvidenceKind`,
+  `versionEvidenceKindSchema`, `VersionEvidenceLink`,
+  `versionEvidenceLinkSchema`, `DocumentVersionMetaWire`,
+  `documentVersionMetaSchema`, `TrackerRefusalCode`,
+  `trackerRefusalCodeSchema`, `TrackerRefusal`, and `trackerRefusalSchema`.
+- `errors.ts` — `TrackerRefusalError`, `isTrackerRefusalError`,
+  `toTrackerRefusalError`, `asTrackerRefusalError`, and the
+  `TrackerRefusalContext` type.
+- `chain.ts` — `sha256Hex`, `verifySnapshotIntegrity`, `verifyVersionChain`,
+  `assertValidVersionChain`, `getVersionAncestry`, and `VersionChainReport`.
+- `compare.ts` — `compareOoxmlDocuments`, `compareVersionSnapshots`, and the
+  types `ComparisonChangeKind`, `TextDeltaSegment`, `ParagraphAlignment`,
+  `ParagraphComparison`, `TableComparison`, `AttributedChange`,
+  `VersionComparisonSummary`, `VersionComparison`, `CompareVersionsOptions`, and
+  `CompareOoxmlDocumentsOptions`.
+- `blame.ts` — `splitParagraphSentences`, `blameVersionChain`, and the types
+  `SentenceSpan`, `BlameChangeSource`, `AttributionRecord`, `SentenceBlame`,
+  `ParagraphBlame`, `BlamedVersion`, `DocumentBlame`, and `BlameOptions`.
+- `anchors.ts` — `createVersionAnchor`, `verifyVersionAnchor`,
+  `verifyAnchorLocator`, `createEvidenceLink`, `AnchorVerificationResult`, and
+  `CreateEvidenceLinkInput`.
+- `tracker.ts` — `createHistoryTracker` and the types `HistoryListing`,
+  `SaveTrackedVersionInput`, `RestoreTrackedVersionInput`, `RestoreResult`, and
+  `DocumentHistoryTracker`.
+
+`verifyVersionChain`, `createVersionAnchor`, `verifyVersionAnchor`,
+`verifyAnchorLocator`, `compareOoxmlDocuments`, `createEvidenceLink`, and
+`splitParagraphSentences` are synchronous. Persistence-backed operations,
+snapshot parsing, `compareVersionSnapshots`, `blameVersionChain`, and
+`sha256Hex` are asynchronous.
+
+`createHistoryTracker(adapter: DocumentPersistenceAdapter)` returns a
+`DocumentHistoryTracker`:
+
+```ts
+interface DocumentHistoryTracker {
+  listHistory(documentId: string): Promise<HistoryListing>
+  getAncestry(
+    documentId: string,
+    versionId?: string,
+  ): Promise<readonly DocumentVersionMeta[]>
+  loadVerifiedVersion(
+    documentId: string,
+    versionId?: string,
+  ): Promise<DocumentVersionSnapshot>
+  saveVersion(input: SaveTrackedVersionInput): Promise<DocumentVersionMeta>
+  restoreVersion(input: RestoreTrackedVersionInput): Promise<RestoreResult>
+  compareVersions(
+    documentId: string,
+    fromVersionId: string,
+    toVersionId: string,
+    options?: CompareVersionsOptions,
+  ): Promise<VersionComparison>
+  blameVersion(
+    documentId: string,
+    versionId?: string,
+    options?: BlameOptions,
+  ): Promise<DocumentBlame>
+  blameParagraph(
+    documentId: string,
+    versionId: string | undefined,
+    paragraphId: string,
+    options?: BlameOptions,
+  ): Promise<ParagraphBlame>
+  blameSentence(
+    documentId: string,
+    versionId: string | undefined,
+    paragraphId: string,
+    sentenceIndex: number,
+    options?: BlameOptions,
+  ): Promise<SentenceBlame>
+  verifyAnchor(
+    anchor: VersionAnchor,
+    options?: { readonly documentId?: string },
+  ): Promise<AnchorVerificationResult>
+}
+```
+
+`HistoryListing` contains `documentId`, ordered `versions`, `rootVersionId`,
+`latestVersionId`, `isValid`, `issues`, and `report`. For an existing document,
+`listHistory` returns an invalid report instead of throwing on chain issues;
+methods that require a valid chain (`getAncestry`, `loadVerifiedVersion`,
+`restoreVersion`, `compareVersions`, `blameVersion`) throw the first chain issue
+as a `TrackerRefusalError`.
+
+`SaveTrackedVersionInput` contains `documentId`, `baseVersionId`, `bytes`,
+`reason`, optional `lineage`, `authorId`, and `authorName`.
+
+### `@scribo/tracker/react`: optional headless hook and controller
+
+`@scribo/tracker/react` exports `useHistoryTracker` and
+`createHistoryTrackerController` over a host-provided
+`DocumentPersistenceAdapter` or an existing `DocumentHistoryTracker`, along with
+the types `HistoryTrackerStatus`, `HistoryTrackerState`, `RestoreHistoryInput`,
+`HistoryTrackerController`, `HistoryTrackerControllerOptions`,
+`UseHistoryTrackerOptions`, and `UseHistoryTrackerResult`. React is an optional
+peer dependency of `@scribo/tracker`, and the main `@scribo/tracker` entry does
+not import React.
+
+- `HistoryTrackerController` exposes `getState`, `subscribe`, `refresh`,
+  `compare`, `loadBlame`, `restore`, `verifyAnchor`, and `clearError`.
+- `HistoryTrackerState` holds `status` (`idle`, `loading`, `ready`, or `error`),
+  `history`, `comparison`, `blame`, and `error`.
+- Each operation kind has its own sequence counter so concurrent operations
+  never cancel each other. Superseded same-kind responses do not overwrite newer
+  state.
+- Once `restore` commits, a newer concurrent operation cannot make it return
+  null. Only the follow-up history reload is guarded against a newer `refresh`
+  so stale history never overwrites newer state.
+- Expected tracker, persistence, and OOXML errors are normalised into
+  `state.error`. Unexpected runtime errors clear the loading state and are
+  rethrown rather than masked as refusals.
+- `useHistoryTracker` accepts `{ documentId, adapter?, tracker? }`, requires one
+  of `adapter` or `tracker`, and returns state plus bound actions via
+  `useSyncExternalStore`. It renders no markup.
+
+## 3. Data Model and Linear Append-Only Invariants
+
+A snapshot is `{ meta, bytes }`, where bytes are the exact immutable `.docx`
+bytes and `meta` follows the version metadata shape. `versionId` identifies a
+version and is never reused. `contentHash` identifies content, so two distinct
+versions can legitimately share a hash, such as after restoring identical
+content.
+
+The tracker copies caller-supplied bytes and treats stored bytes as immutable.
+Before using a snapshot for comparison, blame, restore, or anchor verification,
+the tracker recomputes SHA-256 over its bytes and compares the result with
+`meta.contentHash`.
+
+### Linear history invariants
+
+1. **Single root.** Exactly one version has `parentVersionId: null`; every
+   other version names an existing version as parent.
+2. **Immediate predecessor linkage.** Exactly one child per version, in one
+   strictly linear chain. Cycles, forks, and orphans are invalid.
+3. **Order derived from links.** Oldest-to-latest order comes from parent links,
+   not input array order or timestamps.
+4. **Unique version IDs.** Duplicate IDs produce `version_id_conflict`.
+5. **Lineage consistency.** When `lineage` is present, `lineage.baseVersionId`
+   must equal `parentVersionId` and `lineage.versionId` must equal
+   `versionId`.
+6. **Valid restore provenance.** When `restoredFromVersionId` is present, it
+   must name an existing earlier version in the same chain; it cannot name
+   itself or a later version.
+7. **Append-only storage.** Saving and restoring append a new version and never
+   mutate or remove earlier metadata or bytes.
+
+The host storage layer is responsible for enforcing append-only writes
+atomically. The tracker independently verifies the resulting chain.
+
+### `verifyVersionChain`
+
+```ts
+verifyVersionChain(versions: readonly DocumentVersionMeta[]): VersionChainReport
+```
+
+`verifyVersionChain` is a synchronous pure function. It performs no I/O and
+does not hash bytes. `VersionChainReport` contains `isValid`, `rootVersionId`,
+`latestVersionId`, `ordered`, and `issues`.
+
+- An empty array is valid: `{ isValid: true, rootVersionId: null,
+latestVersionId: null, ordered: [], issues: [] }`.
+- Structural problems produce `invalid_lineage` issues; duplicate IDs produce
+  `version_id_conflict`.
+- `ordered` is derived from parent links, even when the input is unsorted.
+- Missing documents are not represented by an empty input here; adapter calls
+  throw `DocumentPersistenceError('document_not_found')`, which tracker methods
+  convert to a `document_not_found` refusal.
+
+Companion chain helpers:
+
+- `assertValidVersionChain(versions)` returns the ordered chain or throws a
+  `TrackerRefusalError` built from the first issue.
+- `getVersionAncestry(versions, versionId)` returns the ordered slice from the
+  root through `versionId`, and throws `version_not_found` when unknown.
+- `sha256Hex(bytes)` returns a lowercase hexadecimal SHA-256 digest.
+- `verifySnapshotIntegrity(snapshot)` is async and throws `integrity_mismatch`
+  when bytes do not hash to `meta.contentHash`.
+
+### Optimistic concurrency
+
+- On save, the initial version passes `baseVersionId: null`; every later save
+  must pass the current latest version ID. A mismatch is refused with
+  `stale_base_version`; nothing is overwritten or retargeted.
+- The tracker also refuses a save whose `lineage.baseVersionId` disagrees with
+  the requested `baseVersionId` with `invalid_lineage`.
+- On restore, `expectedBaseVersionId` is optional but should be supplied by
+  interactive hosts. When supplied and stale, the restore is refused with
+  `stale_base_version` before any append. Adapters must enforce the same check
+  atomically.
+- A conflict never discards the writer's bytes. The host chooses whether to
+  surface the conflict, reload, or retry against the newer latest version.
+
+## 4. Restore as New Version
+
+`tracker.restoreVersion(input: RestoreTrackedVersionInput)` appends a new latest
+version whose bytes and `contentHash` match the target version.
+
+`RestoreTrackedVersionInput` accepts `documentId`, `targetVersionId`, `reason`,
+optional `authorId`, optional `authorName`, optional `expectedBaseVersionId`,
+and the identical-content refusal flags `refuseIdenticalContent` and
+`refuseIfIdentical` (treated equivalently).
+
+`RestoreResult` contains `meta`, `targetVersionId`, `restoredFromVersionId`,
+`previousLatestVersionId`, `identical`, and `identicalContent`.
+
+Flow:
+
+1. List and verify the chain. Unknown target raises `version_not_found`; a
+   missing document raises `document_not_found`.
+2. If `expectedBaseVersionId` is supplied and differs from the latest version
+   ID, raise `stale_base_version` before any write.
+3. Load the target snapshot and verify that its metadata matches the chain and
+   that its bytes hash to `contentHash`; corruption raises `integrity_mismatch`.
+4. Compare the target `contentHash` with the latest version's `contentHash` to
+   determine `identicalContent`.
+5. If identical and either refusal flag is true, raise `identical_content` and
+   append nothing.
+6. Otherwise call `adapter.restoreVersion(...)`. The adapter copies the target
+   bytes, reuses the target `contentHash`, assigns a fresh `versionId`, points
+   `parentVersionId` at the previous latest version, and records
+   `restoredFromVersionId` naming the target.
+7. Validate returned metadata: reused ID raises `version_id_conflict`; wrong
+   parent or wrong `restoredFromVersionId` raises `invalid_lineage`; wrong
+   `contentHash` raises `integrity_mismatch`.
+
+Metadata for all prior versions stays untouched. By default an
+identical-content restore appends a new version and reports `identicalContent:
+true`; when refusal is requested it appends nothing.
+
+## 5. Semantic Compare API
+
+```ts
+compareOoxmlDocuments(
+  fromDoc: OoxmlDocument,
+  toDoc: OoxmlDocument,
+  options?: CompareOoxmlDocumentsOptions,
+): VersionComparison
+
+compareVersionSnapshots(
+  fromSnapshot: DocumentVersionSnapshot,
+  toSnapshot: DocumentVersionSnapshot,
+  options?: CompareVersionsOptions,
+): Promise<VersionComparison>
+
+tracker.compareVersions(
+  documentId: string,
+  fromVersionId: string,
+  toVersionId: string,
+  options?: CompareVersionsOptions,
+): Promise<VersionComparison>
+```
+
+`CompareVersionsOptions` accepts `{ strict?: boolean }`.
+`CompareOoxmlDocumentsOptions` adds optional `fromVersionId`, `toVersionId`,
+`fromContentHash`, `toContentHash`, and `byteIdentical`.
+
+`compareVersionSnapshots` verifies both snapshot hashes, parses both packages
+with `@scribo/ooxml`, short-circuits byte-identical snapshots, and reports both
+version IDs and content hashes. `compareVersions` verifies the adapter's linear
+chain, loads both verified versions, and delegates to snapshot comparison.
+Comparison is directional: `from` is before and `to` is after. Comparison never
+mutates snapshots or persistence.
+
+### Result shape
+
+`VersionComparison` contains:
+
+- optional `fromVersionId`, `toVersionId`, `fromContentHash`, `toContentHash`;
+- `paragraphs: readonly ParagraphComparison[]`;
+- `tables: readonly TableComparison[]`;
+- `attributedChanges: readonly AttributedChange[]` — tracked changes present in
+  either snapshot, including from-only changes and target-introduced changes;
+- `nonStoryChanges: readonly string[]` — names of differing non-story sections,
+  among `styles`, `numbering`, `relationships`, `comments`, `markings`, and
+  `preservedXmlFragments`;
+- `refusals: readonly TrackerRefusal[]` — non-strict notices for undecidable
+  tracked changes;
+- `summary` — paragraph counts (`totalParagraphs`, `unchanged`, `added`,
+  `removed`, `modified`, `reformatted`), table counts (`total`, `unchanged`,
+  `added`, `removed`, `modified`), `trackedChanges`, and `refusals`;
+- `equal` — true only when there are no paragraph or table added/removed/
+  modified/reformatted changes, no refusals, no changed non-story sections, and
+  no tracked changes introduced in the target or removed from it.
+
+### Paragraphs, tables, and tracked changes
+
+`ParagraphComparison` reports `kind` (`unchanged`, `added`, `removed`,
+`modified`, or `reformatted`), `storyPartName`, `paragraphId`,
+`fromParagraphId`, `toParagraphId`, optional `sourceParaId`, `text`, `fromText`,
+`toText`, optional `fromStyleId`/`toStyleId`, `formatChanged`, `deltas`, and
+`alignment` (`source_para_id`, `text`, `similarity`, or `none`).
+
+- `deltas` are ordered token-level segments with `kind` `unchanged`, `added`,
+  or `removed`.
+- Paragraphs align by unique `sourceParaId` first, then by unique text.
+  Ambiguous duplicates are not matched and are reported as added and removed.
+- Paragraphs still unmatched are then compared conservatively within each
+  order-preserving gap between existing anchors, so similarity matches never
+  cross an anchor. Similarity is the multiset Dice coefficient over normalized
+  word tokens. Multi-paragraph gaps require similarity of at least `0.5`; a
+  gap with exactly one unmatched paragraph on each side accepts similarity of
+  at least `0.3`, or at the same position with the same paragraph style when
+  the paragraphs are non-empty and share at least one token. Equally good
+  candidate matches are left unmatched rather than guessed. Similarity-paired
+  paragraphs use `alignment: 'similarity'`; changed text is `modified` with
+  the same word deltas, and formatting rules are unchanged.
+- Formatting changes compare paragraph style, paragraph preserved XML, and run
+  style, hyperlink, and preserved XML signatures. A node with only formatting
+  changes is `reformatted`; a node with text and formatting changes is
+  `modified` with `formatChanged: true`. Detailed run-level and property-level
+  objects are not emitted.
+
+`TableComparison` reports `kind` (`unchanged`, `added`, `removed`, or
+`modified`), `storyPartName`, `fromTableIndex`, `toTableIndex`, `fromXml`,
+`toXml`, `fromRowCount`, `toRowCount`, `fromCellCount`, and `toCellCount`.
+Tables are compared at preserved table XML, row-count, and cell-count
+granularity. Deep cell-level table diffing remains a future extension.
+
+`AttributedChange` reports `id`, `kind`, `elementName`, optional lexical
+`author`, `date`, and `ooxmlId` from OOXML, `storyPartName`, optional
+`paragraphId` and `runId`, `text`, optional `undecidable`, `introducedInTarget`,
+and optional `removedFromTarget: true` for from-only changes. Tracked-change
+metadata is preserved from markup without normalisation or inference.
+
+Undecidable tracked changes produce an `unsupported_construct` refusal, or
+`missing_property_snapshot` when the undecidable cause is
+`missing-property-snapshot`. In non-strict mode they are recorded in `refusals`
+and counted in `summary.refusals`; in `strict` mode the first one throws a
+`TrackerRefusalError`. OOXML parse failures raise `invalid_package` with the
+offending `versionId`. Unexpected runtime errors propagate unchanged.
+
+Limitations: the comparator reports non-story differences only as section names
+and does not yet produce full package-part XML diffs; table diffs are not
+cell-level.
+
+## 6. Attribution / Blame API
+
+```ts
+splitParagraphSentences(text: string): readonly SentenceSpan[]
+
+blameVersionChain(
+  snapshots: readonly DocumentVersionSnapshot[],
+  options?: BlameOptions,
+): Promise<DocumentBlame>
+
+tracker.blameVersion(
+  documentId: string,
+  versionId?: string,
+  options?: BlameOptions,
+): Promise<DocumentBlame>
+
+tracker.blameParagraph(
+  documentId: string,
+  versionId: string | undefined,
+  paragraphId: string,
+  options?: BlameOptions,
+): Promise<ParagraphBlame>
+
+tracker.blameSentence(
+  documentId: string,
+  versionId: string | undefined,
+  paragraphId: string,
+  sentenceIndex: number,
+  options?: BlameOptions,
+): Promise<SentenceBlame>
+```
+
+`BlameOptions` accepts `{ strict?: boolean }`. `blameVersion` defaults to the
+latest version. `blameParagraph` and `blameSentence` apply the same blame walk
+and refuse a missing paragraph or sentence with `unresolvable_identity`.
+
+`splitParagraphSentences` is synchronous and returns ordered `SentenceSpan`
+values with `index`, trimmed `text`, `startOffset`, and `endOffset`. It splits on
+sentence punctuation followed by whitespace or end of text, handling common
+abbreviations and trailing closing quotes or brackets. Blank text returns `[]`.
+
+`blameVersionChain` verifies that the supplied snapshots form a valid chain,
+verifies every snapshot hash, parses them in canonical order, and walks them
+from oldest to latest. An empty snapshot list returns an empty result with
+`latestVersionId: null`.
+
+### Blame result and attribution rules
+
+`DocumentBlame` contains `versions`, `latestVersionId`, `paragraphs`,
+`sentences`, and `refusals`. `BlamedVersion` contains `versionId`, `contentHash`,
+and optional `restoredFromVersionId`.
+
+`ParagraphBlame` and `SentenceBlame` contain `storyPartName`, `paragraphId`,
+sentence index and offsets where applicable, `text`, `resolved`, `changeSource`,
+`versionId`, `author`, `authorId`, `authorName`, `date`, optional `ooxmlId`,
+`attribution`, optional `refusal`, and paragraph `sentences`. `authorId` is
+`string | null`.
+
+`AttributionRecord` contains `changeSource`, `versionId`, `author`, `authorId`,
+`authorName`, `versionAuthorId`, `versionAuthorName`, `date`, `createdAt`,
+`reason`, optional `ooxmlId`, optional `trackedAuthor`, optional `trackedDate`,
+and optional `restoredFromVersionId`.
+
+`changeSource` is one of:
+
+- `initial_version` — content originating in the root version, attributed to
+  that version's author metadata.
+- `version_save` — untracked content first introduced by a later version,
+  attributed to that version's author metadata.
+- `tracked_change` — active tracked markup introduced since the baseline model,
+  attributed to the recorded `trackedAuthor` and `trackedDate`, with `ooxmlId`
+  when present. `authorId` is copied from version metadata only when
+  `trackedAuthor === meta.authorName`; otherwise it is `null`. Missing tracked
+  author or date is never replaced with version author metadata: it produces an
+  `unresolvable_identity` refusal and an unresolved entry, throwing in
+  `strict` mode. A tracked change is matched to a sentence only when its text
+  overlaps that sentence; there is no fallback to an unrelated change.
+- `restored_version` — a version whose explicit `meta.restoredFromVersionId` is
+  present. The restored target version is used as the attribution baseline so
+  unchanged copied content carries forward the target's prior attribution. New
+  or changed content relative to the target reflects the restore version
+  metadata and records `restoredFromVersionId`. Restore provenance is driven by
+  `restoredFromVersionId`, not by matching content hashes.
+
+Paragraph alignment uses unique `sourceParaId` first, then unique text, then
+the same conservative, order-preserving similarity tier as comparison. A
+similarity-paired paragraph whose text changed is attributed to the version
+that changed it, and unchanged sentences carry forward their prior attribution
+where sentence identity allows. Equally good similarity candidates are left
+unmatched and produce `ambiguous_identity`; other ambiguous paragraph or
+sentence matches produce `ambiguous_identity`, and changed paragraphs with no
+resolvable identity produce `unresolvable_identity`. In non-strict mode entries
+are marked `resolved: false` with a `refusal` and `attribution: null`; in
+`strict` mode the first refusal throws a `TrackerRefusalError`. Undecidable
+tracked changes with missing property snapshots produce
+`missing_property_snapshot`.
+
+Author identity attribution uses only explicit inputs: version metadata authors
+and tracked-change author/date strings. There is no fuzzy author-name matching
+or display-name heuristic, and host-supplied identity resolvers are not
+implemented yet; mapping recorded author names to known identities remains a
+host/future extension. The tracker never reassigns missing tracked-change
+metadata to the version author.
+
+## 7. Version Anchors and Evidence Links
+
+### Version anchors
+
+`VersionAnchor` is a strict serialisable reference containing `documentId`,
+`versionId`, `contentHash`, and optional `locator` (`storyPartName`,
+`paragraphId`, `sentenceIndex`, `startOffset`, `endOffset`). `createVersionAnchor(
+documentId, meta, locator?)` builds and validates an anchor from version
+metadata.
+
+`verifyVersionAnchor(anchor, versions, options?)` is synchronous and
+metadata-only:
+
+```ts
+verifyVersionAnchor(
+  anchor: VersionAnchor,
+  versions: readonly DocumentVersionMeta[],
+  options?: { readonly documentId?: string },
+): AnchorVerificationResult
+```
+
+It validates anchor structure, optional expected `documentId`, the supplied
+chain via `verifyVersionChain`, version existence, metadata `documentId` when
+present, and metadata `contentHash` equality. It returns `{ valid: true, meta }`
+or `{ valid: false, refusal }` using `anchor_mismatch`, `version_not_found`, or
+the first chain issue. It does not load bytes, hash content, or resolve
+locators.
+
+`verifyAnchorLocator(document, locator, versionId)` is a synchronous helper
+that returns a `TrackerRefusal` or `null`. It resolves `storyPartName`,
+`paragraphId`, and `sentenceIndex` (using `splitParagraphSentences` across the
+paragraph or matching story paragraphs), and checks `startOffset`/`endOffset`
+against the anchored paragraph text, or against story paragraph texts joined by
+newlines when no paragraph is named. Failures return `unresolvable_identity`
+with locator context.
+
+`tracker.verifyAnchor(anchor, options?)` is async and performs full
+verification:
+
+1. List versions for `anchor.documentId`, converting expected adapter failures
+   into `{ valid: false, refusal }`.
+2. Run `verifyVersionAnchor` metadata validation.
+3. Load the anchored snapshot through `loadVerifiedVersion`, verifying chain
+   metadata and SHA-256 bytes; tampering returns `integrity_mismatch`.
+4. When a locator is present, parse the verified package and run
+   `verifyAnchorLocator`; parse failure returns `invalid_package` and locator
+   failure returns `unresolvable_identity`.
+5. Return `{ valid: true, meta }` only when all checks pass. Unexpected
+   non-tracker errors propagate.
+
+An anchor never silently retargets to a newer version, and hash drift is never
+accepted as close enough.
+
+### Evidence links
+
+`createEvidenceLink(input)` validates and returns a `VersionEvidenceLink` with
+`id`, `kind`, `anchor`, `createdAt`, and optional `summary`. Kinds are `verify`,
+`redact`, `agent`, `comment`, and `audit`.
+
+The host persists evidence payloads and links. The tracker supplies the
+contract and verifies anchors; it does not run checks, store evidence, or
+report whether evidence matches the latest version. Hosts verify anchors before
+binding, displaying, or exporting evidence, and create a new anchor and link
+when re-running a check on new content. Evidence attached to one version does
+not automatically apply to later versions.
+
+## 8. Explicit Refusal and Error Semantics
+
+`TrackerRefusal` contains a `TrackerRefusalCode`, non-empty `message`, and
+optional `versionId`, `partName`, `paragraphId`, and `detail`. Messages identify
+structural locations and hashes without including raw document content.
+
+`TrackerRefusalError` extends `Error`, exposes `refusal`, `code`, and
+`toRefusal()`, and can be constructed from a `TrackerRefusal` or a code with
+optional message and context.
+
+`TrackerRefusalCode` is the closed union:
+
+- `document_not_found` — the document has no saved versions or cannot be loaded.
+- `version_not_found` — the requested version does not exist.
+- `stale_base_version` — a save's `baseVersionId` or a restore's
+  `expectedBaseVersionId` does not match the latest version.
+- `invalid_lineage` — invalid chain structure, lineage mismatch, invalid restore
+  provenance, or inconsistent adapter restore topology.
+- `invalid_package` — snapshot bytes are not a valid `.docx`/OOXML package or
+  text package parsing failed.
+- `integrity_mismatch` — hash, loaded metadata, or restore content disagrees
+  with recorded metadata.
+- `unsupported_construct` — a recognised construct cannot be faithfully
+  compared or attributed.
+- `unresolvable_identity` — a tracked-change author or content element cannot be
+  resolved to an attribution.
+- `ambiguous_identity` — a content element matches multiple possible
+  attributions.
+- `missing_property_snapshot` — a tracked formatting revision lacks its prior
+  property snapshot.
+- `identical_content` — an identical-content restore was requested with refusal
+  enabled.
+- `anchor_mismatch` — anchor document, version, hash, or metadata disagrees with
+  the verified history.
+- `version_id_conflict` — a version ID is duplicated or reused.
+
+Error normalisation:
+
+- `toTrackerRefusalError(error, context?)` returns an existing
+  `TrackerRefusalError`, maps `DocumentPersistenceError` codes one-to-one, maps
+  `OoxmlError` codes to `invalid_package`, `unresolvable_identity`, or
+  `unsupported_construct`, and rethrows any other error unchanged.
+- `asTrackerRefusalError(error, context?)` performs the same conversion for
+  expected error types and returns `null` for unexpected errors.
+- `isTrackerRefusalError(error)` narrows to `TrackerRefusalError`.
+
+Unexpected runtime or transport errors are not disguised as
+`unsupported_construct`; they propagate to the caller. There is no partial
+success path that omits unknown content, ignores a hash mismatch, discards a
+stale write, or assigns an uncertain author.
+
+## 9. Host Integration Boundary
+
+Scribo remains headless and stateless. The host owns:
+
+- **History UI.** Version timelines, labels, comparison rendering, restore
+  confirmation, conflict recovery, localization, and accessibility. The host
+  consumes tracker output and never fabricates provenance.
+- **Persistence.** Implementing `DocumentPersistenceAdapter` with transactional
+  append-only writes, atomic optimistic concurrency, unique IDs, immutable blob
+  storage, tenant isolation, retention, and migrations. The adapter records
+  `restoredFromVersionId` on restores and enforces `expectedBaseVersionId`.
+  Hosts can persist and transmit metadata using the `@scribo/tracker`
+  schemas.
+- **Identity and access.** Resolving the acting identity, enforcing
+  permissions, recording audit logs, and supplying any future identity resolver
+  for tracked-change author names. Mapping recorded author names to known
+  identities is currently a host responsibility.
+- **Evidence workflows.** Creating anchors before checks, persisting evidence
+  links and payloads, re-verifying anchors, deciding when to re-run checks, and
+  presenting historical evidence. The tracker verifies anchors but stores no
+  evidence and runs no product feature.
+- **Audit export.** Assembling verified chains, comparison and blame reports,
+  anchors, evidence links, and retention metadata as the product requires.
+
+Current extensions intentionally left to hosts or future work:
+
+- full package-part XML diffing for non-story parts (currently reported only as
+  changed section names);
+- deep cell-level table diffs (currently table XML, row counts, and cell
+  counts);
+- host identity resolvers for tracked-change author strings.
+
+No Scribo package performs network I/O, reads credentials, writes database
+rows, renders UI, or resolves product authorization. Hosts integrate through
+`DocumentPersistenceAdapter`, `VersionAnchor`, `VersionEvidenceLink`, and the
+public `@scribo/tracker` APIs.
