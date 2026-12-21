@@ -409,7 +409,7 @@ describe('blameVersionChain', () => {
     })
   })
 
-  it('marks ambiguous and unresolvable paragraph identities in reports and refuses in strict mode', async () => {
+  it('marks ambiguous paragraph identities in reports and refuses in strict mode', async () => {
     const adapter = createInMemoryDocumentPersistenceAdapter({
       now: sequentialNow([INITIAL_TIME, COLLEAGUE_TIME]),
     })
@@ -432,26 +432,14 @@ describe('blameVersionChain', () => {
 
     const blame = await tracker.blameVersion(documentId, v2.versionId)
     expect(blame.paragraphs).toHaveLength(3)
-    expect(blame.paragraphs.every((paragraph) => !paragraph.resolved)).toBe(
-      true,
-    )
-    expect(
-      blame.paragraphs.every((paragraph) => paragraph.changeSource === null),
-    ).toBe(true)
     expect(
       blame.paragraphs.map((paragraph) => paragraph.refusal?.code),
-    ).toEqual([
-      'ambiguous_identity',
-      'ambiguous_identity',
-      'unresolvable_identity',
-    ])
+    ).toEqual(['ambiguous_identity', 'ambiguous_identity', undefined])
+    expect(blame.paragraphs.map((paragraph) => paragraph.changeSource)).toEqual(
+      [null, null, 'version_save'],
+    )
     expect(
       blame.refusals.some((refusal) => refusal.code === 'ambiguous_identity'),
-    ).toBe(true)
-    expect(
-      blame.refusals.some(
-        (refusal) => refusal.code === 'unresolvable_identity',
-      ),
     ).toBe(true)
 
     const refusal = await expectRefusal(
@@ -461,12 +449,12 @@ describe('blameVersionChain', () => {
     expect(refusal.refusal.versionId).toBe(v1.versionId)
   })
 
-  it('marks changed paragraphs with no identity as unresolvable and refuses in strict mode', async () => {
+  it('gives new wording to the version that saved it, whatever it replaced', async () => {
     const adapter = createInMemoryDocumentPersistenceAdapter({
       now: sequentialNow([INITIAL_TIME, COLLEAGUE_TIME]),
     })
     const tracker = createHistoryTracker(adapter)
-    const documentId = 'doc-unresolvable'
+    const documentId = 'doc-new-wording'
     const v1 = await tracker.saveVersion({
       documentId,
       baseVersionId: null,
@@ -481,20 +469,53 @@ describe('blameVersionChain', () => {
         'Another wholly unrelated second paragraph.',
       ]),
       reason: 'v2',
+      authorId: 'user-b',
+      authorName: 'B. Jones',
+    })
+
+    const blame = await tracker.blameVersion(documentId, v2.versionId, {
+      strict: true,
+    })
+    expect(
+      blame.paragraphs.map((paragraph) => [
+        paragraph.versionId,
+        paragraph.authorName,
+      ]),
+    ).toEqual([
+      [v2.versionId, 'B. Jones'],
+      [v2.versionId, 'B. Jones'],
+    ])
+  })
+
+  it('refuses a paragraph with no identity that holds earlier wording', async () => {
+    const adapter = createInMemoryDocumentPersistenceAdapter({
+      now: sequentialNow([INITIAL_TIME, COLLEAGUE_TIME]),
+    })
+    const tracker = createHistoryTracker(adapter)
+    const documentId = 'doc-unresolvable'
+    const v1 = await tracker.saveVersion({
+      documentId,
+      baseVersionId: null,
+      bytes: await createSyntheticDocx([
+        'Kept sentence. One two three four five six seven eight nine ten.',
+        'Beta.',
+      ]),
+      reason: 'v1',
+    })
+    const v2 = await tracker.saveVersion({
+      documentId,
+      baseVersionId: v1.versionId,
+      bytes: await createSyntheticDocx([
+        'Kept sentence. Red orange yellow green blue indigo violet black white.',
+        'Another wholly unrelated second paragraph.',
+      ]),
+      reason: 'v2',
     })
 
     const blame = await tracker.blameVersion(documentId, v2.versionId)
-    expect(blame.paragraphs.every((paragraph) => !paragraph.resolved)).toBe(
-      true,
-    )
     expect(
-      blame.paragraphs.every(
-        (paragraph) => paragraph.refusal?.code === 'unresolvable_identity',
-      ),
-    ).toBe(true)
-    expect(
-      blame.refusals.every((r) => r.code === 'unresolvable_identity'),
-    ).toBe(true)
+      blame.paragraphs.map((paragraph) => paragraph.refusal?.code),
+    ).toEqual(['unresolvable_identity', undefined])
     await expectRefusal(
       tracker.blameVersion(documentId, v2.versionId, { strict: true }),
       'unresolvable_identity',
