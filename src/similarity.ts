@@ -4,7 +4,7 @@ export const SINGLE_GAP_SIMILARITY_THRESHOLD = 0.3
 export type SimilarityParagraph = {
   readonly index: number
   readonly text: string
-  readonly styleId?: string
+  readonly style?: string
 }
 
 export type SimilarityMatch = {
@@ -58,7 +58,7 @@ function samePositionAndStyle(
     fromItem.index === toItem.index &&
     fromItem.text.trim().length > 0 &&
     toItem.text.trim().length > 0 &&
-    fromItem.styleId === toItem.styleId
+    fromItem.style === toItem.style
   )
 }
 
@@ -245,11 +245,11 @@ function crossesExistingMatch(
 export function alignSimilarityMatches(input: {
   readonly fromParagraphs: readonly {
     readonly text: string
-    readonly styleId?: string
+    readonly style?: string
   }[]
   readonly toParagraphs: readonly {
     readonly text: string
-    readonly styleId?: string
+    readonly style?: string
   }[]
   readonly matches: readonly SimilarityMatch[]
   readonly matchedFrom: ReadonlySet<number>
@@ -275,9 +275,7 @@ export function alignSimilarityMatches(input: {
       fromItems.push({
         index,
         text: paragraph.text,
-        ...(paragraph.styleId === undefined
-          ? {}
-          : { styleId: paragraph.styleId }),
+        ...(paragraph.style === undefined ? {} : { style: paragraph.style }),
       })
     }
     const toItems: SimilarityParagraph[] = []
@@ -289,9 +287,7 @@ export function alignSimilarityMatches(input: {
       toItems.push({
         index,
         text: paragraph.text,
-        ...(paragraph.styleId === undefined
-          ? {}
-          : { styleId: paragraph.styleId }),
+        ...(paragraph.style === undefined ? {} : { style: paragraph.style }),
       })
     }
     if (fromItems.length === 0 || toItems.length === 0) return

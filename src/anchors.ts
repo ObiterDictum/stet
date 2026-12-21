@@ -1,8 +1,10 @@
-import type { DocumentVersionMeta } from '@scribo/core'
-import type { OoxmlDocument } from '@scribo/ooxml'
-
 import { splitParagraphSentences } from './blame'
-import { verifyVersionChain } from './chain'
+import { verifyVersionChain, type DocumentVersionMeta } from './chain'
+import {
+  trackedParagraphId,
+  type TrackedDocument,
+  type TrackedParagraph,
+} from './model'
 import {
   versionAnchorSchema,
   versionEvidenceLinkSchema,
@@ -148,10 +150,8 @@ export function createEvidenceLink(
   })
 }
 
-function paragraphText(
-  paragraph: OoxmlDocument['model']['stories'][number]['paragraphs'][number],
-): string {
-  return paragraph.runs.map((run) => run.text).join('')
+function paragraphText(paragraph: TrackedParagraph): string {
+  return paragraph.text
 }
 
 function locatorRefusal(
@@ -173,16 +173,14 @@ function locatorRefusal(
 }
 
 export function verifyAnchorLocator(
-  document: OoxmlDocument,
+  document: TrackedDocument,
   locator: VersionLocator,
   versionId: string,
 ): TrackerRefusal | null {
   const stories =
     locator.storyPartName === undefined
-      ? document.model.stories
-      : document.model.stories.filter(
-          (story) => story.partName === locator.storyPartName,
-        )
+      ? document.stories
+      : document.stories.filter((story) => story.id === locator.storyPartName)
   if (locator.storyPartName !== undefined && stories.length === 0) {
     return locatorRefusal(
       `Story part ${locator.storyPartName} was not found in version ${versionId}.`,
@@ -191,14 +189,17 @@ export function verifyAnchorLocator(
     )
   }
 
-  let paragraph:
-    OoxmlDocument['model']['stories'][number]['paragraphs'][number] | undefined
+  let paragraph: TrackedParagraph | undefined
   if (locator.paragraphId !== undefined) {
     for (const story of stories) {
-      paragraph = story.paragraphs.find(
-        (candidate) => candidate.id === locator.paragraphId,
+      const index = story.paragraphs.findIndex(
+        (candidate, candidateIndex) =>
+          trackedParagraphId(candidate, candidateIndex) === locator.paragraphId,
       )
-      if (paragraph) break
+      if (index >= 0) {
+        paragraph = story.paragraphs[index]
+        break
+      }
     }
     if (!paragraph) {
       return locatorRefusal(

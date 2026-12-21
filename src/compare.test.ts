@@ -11,8 +11,9 @@ import {
 } from '@scribo/ooxml'
 
 import { verifySnapshotIntegrity, sha256Hex } from './chain'
-import { compareOoxmlDocuments, compareVersionSnapshots } from './compare'
+import { compareVersionSnapshots } from './compare'
 import { TrackerRefusalError } from './errors'
+import { compareOoxmlDocuments } from './formats/docx'
 
 const FIXED_DATE = '2026-01-15T10:00:00.000Z'
 const AUTHOR = 'A. Smith'

@@ -14,8 +14,11 @@ write to a newer version.
 
 Dependency direction: `@scribo/tracker` depends on the editor packages
 (`@scribo/contracts`, `@scribo/core`, and `@scribo/ooxml`), never the reverse.
-The editor packages do not import or depend on `@scribo/tracker`, and
-`scripts/check-package-boundaries.mjs` enforces that boundary.
+Within the tracker, the comparison, blame, and anchor analysis is format-neutral
+and does not import any `@scribo/*` module; only the Word converter under
+`formats/docx/` and the not-yet-migrated storage seam files import them. The
+editor packages do not import or depend on `@scribo/tracker`.
+`scripts/check-package-boundaries.mjs` enforces both boundaries.
 
 ## 1. Overview and Goals
 
@@ -48,8 +51,9 @@ The tracker spans two existing packages plus the tracker package:
 
 - `@scribo/core` owns the `DocumentPersistenceAdapter` seam.
 - `@scribo/tracker` owns serialisable Zod contracts for tracker metadata,
-  refusals, anchors, and evidence links, plus chain verification, comparison,
-  blame, restore orchestration, and anchor verification.
+  refusals, anchors, and evidence links, the neutral document model and
+  converters, plus chain verification, comparison, blame, restore
+  orchestration, and anchor verification.
 - `@scribo/tracker/react` optionally exposes a headless React hook and
   controller over `@scribo/tracker`. React is an optional peer dependency; the
   main `@scribo/tracker` entry has no React import.
@@ -110,9 +114,10 @@ comparison, blame, anchor, or evidence logic.
 ### `@scribo/tracker`: isolated tracker orchestration
 
 `@scribo/tracker` depends on `@scribo/contracts`, `@scribo/core`, and
-`@scribo/ooxml`. Its main entry has no React, DOM, HTTP, auth, database, or
-Node-specific dependency; React is an optional peer used only by the
-`@scribo/tracker/react` subpath. Its top-level exports, grouped by module, are:
+`@scribo/ooxml` only at its format and storage seams. Its main entry has no
+React, DOM, HTTP, auth, database, or Node-specific dependency; React is an
+optional peer used only by the `@scribo/tracker/react` subpath. Its top-level
+exports, grouped by module, are:
 
 - `schema.ts` — strict Zod schemas and inferred types `VersionHash`,
   `versionHashSchema`, `VersionLocator`, `versionLocatorSchema`,
@@ -121,16 +126,21 @@ Node-specific dependency; React is an optional peer used only by the
   `versionEvidenceLinkSchema`, `DocumentVersionMetaWire`,
   `documentVersionMetaSchema`, `TrackerRefusalCode`,
   `trackerRefusalCodeSchema`, `TrackerRefusal`, and `trackerRefusalSchema`.
+- `model.ts` — the neutral document model types `TrackedDocument`,
+  `TrackedStory`, `TrackedParagraph`, `TrackedTable`, `TrackedRevision`,
+  `TrackedRevisionKind`, `TrackedRevisionElementName`,
+  `TrackedRevisionUndecidable`, and `TrackedPart`, together with
+  `DocumentFormat`, `DocumentFormatError`, and `trackedParagraphId`.
 - `errors.ts` — `TrackerRefusalError`, `isTrackerRefusalError`,
   `toTrackerRefusalError`, `asTrackerRefusalError`, and the
   `TrackerRefusalContext` type.
 - `chain.ts` — `sha256Hex`, `verifySnapshotIntegrity`, `verifyVersionChain`,
   `assertValidVersionChain`, `getVersionAncestry`, and `VersionChainReport`.
-- `compare.ts` — `compareOoxmlDocuments`, `compareVersionSnapshots`, and the
-  types `ComparisonChangeKind`, `TextDeltaSegment`, `ParagraphAlignment`,
+- `compare.ts` — `compareDocuments`, `compareVersionSnapshots`, and the types
+  `ComparisonChangeKind`, `TextDeltaSegment`, `ParagraphAlignment`,
   `ParagraphComparison`, `TableComparison`, `AttributedChange`,
-  `VersionComparisonSummary`, `VersionComparison`, `CompareVersionsOptions`, and
-  `CompareOoxmlDocumentsOptions`.
+  `VersionComparisonSummary`, `VersionComparison`, `CompareVersionsOptions`,
+  `CompareDocumentsOptions`, and `CompareOoxmlDocumentsOptions`.
 - `blame.ts` — `splitParagraphSentences`, `blameVersionChain`, and the types
   `SentenceSpan`, `BlameChangeSource`, `AttributionRecord`, `SentenceBlame`,
   `ParagraphBlame`, `BlamedVersion`, `DocumentBlame`, and `BlameOptions`.
@@ -138,17 +148,22 @@ Node-specific dependency; React is an optional peer used only by the
   `verifyAnchorLocator`, `createEvidenceLink`, `AnchorVerificationResult`, and
   `CreateEvidenceLinkInput`.
 - `tracker.ts` — `createHistoryTracker` and the types `HistoryListing`,
-  `SaveTrackedVersionInput`, `RestoreTrackedVersionInput`, `RestoreResult`, and
-  `DocumentHistoryTracker`.
+  `HistoryTrackerOptions`, `SaveTrackedVersionInput`,
+  `RestoreTrackedVersionInput`, `RestoreResult`, and `DocumentHistoryTracker`.
+- `formats/docx` — `toTrackedDocument`, `docxFormat`,
+  `compareOoxmlDocuments`, and `verifyOoxmlAnchorLocator`.
+- `formats/markdown` — `markdownFormat` and `parseMarkdown`.
 
 `verifyVersionChain`, `createVersionAnchor`, `verifyVersionAnchor`,
-`verifyAnchorLocator`, `compareOoxmlDocuments`, `createEvidenceLink`, and
-`splitParagraphSentences` are synchronous. Persistence-backed operations,
-snapshot parsing, `compareVersionSnapshots`, `blameVersionChain`, and
-`sha256Hex` are asynchronous.
+`verifyAnchorLocator`, `verifyOoxmlAnchorLocator`, `compareDocuments`,
+`compareOoxmlDocuments`, `toTrackedDocument`, `parseMarkdown`,
+`createEvidenceLink`, and `splitParagraphSentences` are synchronous.
+Persistence-backed operations, document format reading, snapshot parsing,
+`compareVersionSnapshots`, `blameVersionChain`, and `sha256Hex` are
+asynchronous.
 
-`createHistoryTracker(adapter: DocumentPersistenceAdapter)` returns a
-`DocumentHistoryTracker`:
+`createHistoryTracker(adapter: DocumentPersistenceAdapter, options?)` accepts
+optional `{ format?: DocumentFormat }` and returns a `DocumentHistoryTracker`:
 
 ```ts
 interface DocumentHistoryTracker {
@@ -231,6 +246,60 @@ not import React.
 - `useHistoryTracker` accepts `{ documentId, adapter?, tracker? }`, requires one
   of `adapter` or `tracker`, and returns state plus bound actions via
   `useSyncExternalStore`. It renders no markup.
+
+## Document formats
+
+The tracker's comparison, blame, and anchor analysis operates on a small
+format-neutral model defined in `model.ts`:
+
+- `TrackedDocument` contains `stories`, `changes`, and `parts`.
+- `TrackedStory` has an opaque stable `id`, a `kind`, `paragraphs`, and
+  `tables`. A `TrackedParagraph` carries an optional document-local `id`, an
+  optional cross-version `sourceId`, `text`, optional `style`, and an opaque
+  `formatSignature` whose equal value means equal formatting. A `TrackedTable`
+  carries `content`, `rowCount`, and `cellCount`.
+- `TrackedRevision` describes an in-document revision mark with `id`, `kind`
+  (`insert`, `delete`, `move`, or `property`), optional `sourceElement`
+  (`ins`, `del`, `moveFrom`, `moveTo`, `rPrChange`, or `pPrChange`), optional
+  `sourceId`, `author`, `date`, `storyId`, optional `paragraphId` and `runId`,
+  `text`, optional `undecidable`, and optional move or property metadata.
+- `TrackedPart` reduces each non-story part to a `name` and an opaque canonical
+  `signature`, so changed non-story parts are reported by name.
+
+A `DocumentFormat` is `{ id, read(bytes): Promise<TrackedDocument> }`. Format
+readers throw `DocumentFormatError` when bytes cannot be read; the tracker maps
+that failure to the `invalid_package` refusal.
+
+Two converters ship with the tracker:
+
+- `docxFormat` (under `formats/docx/`) uses the Word parser and maps stories,
+  paragraphs, tables, tracked revisions, and non-story parts into the neutral
+  model. `toTrackedDocument` exposes the pure Word-to-neutral conversion, while
+  `compareOoxmlDocuments` and `verifyOoxmlAnchorLocator` are compatibility
+  wrappers over the neutral analysis functions. Word formatting signatures,
+  tracked-change metadata, and non-story part canonical signatures reproduce the
+  existing Word behaviour.
+- `markdownFormat` (under `formats/markdown/`) is a small dependency-free
+  converter for UTF-8 Markdown. It produces one `body` story with no ids, no
+  tables, no revisions, and no non-story parts. Blank-line-separated blocks
+  become paragraphs; ATX headings become `heading1` to `heading6` paragraphs
+  with markers stripped; list items become `list` paragraphs; fenced code
+  blocks become one `code` paragraph.
+
+All functions that read document bytes — `compareVersionSnapshots`,
+`blameVersionChain`, `verifyAnchor` on a tracker, and the tracker-level
+`compareVersions` and `blameVersion` operations — accept an optional
+`format?: DocumentFormat`. When omitted, the format defaults to `docxFormat`, so
+existing Word callers and results are unchanged. `createHistoryTracker` accepts
+`{ format?: DocumentFormat }` as its second argument.
+
+The tracker's analysis modules do not import `@scribo/ooxml`,
+`@scribo/contracts`, or any other `@scribo/*` module. Only files under
+`formats/docx/` plus the not-yet-migrated storage seam files `chain.ts`,
+`tracker.ts`, `errors.ts`, and `react/**` are allowed to import editor packages;
+`scripts/check-package-boundaries.mjs` enforces this rule and the rule that
+editor packages never import `@scribo/tracker`. The storage allowlist is
+expected to shrink as the persistence seam moves out of the tracker.
 
 ## 3. Data Model and Linear Append-Only Invariants
 
@@ -349,6 +418,12 @@ true`; when refusal is requested it appends nothing.
 ## 5. Semantic Compare API
 
 ```ts
+compareDocuments(
+  fromDocument: TrackedDocument,
+  toDocument: TrackedDocument,
+  options?: CompareDocumentsOptions,
+): VersionComparison
+
 compareOoxmlDocuments(
   fromDoc: OoxmlDocument,
   toDoc: OoxmlDocument,
@@ -369,16 +444,20 @@ tracker.compareVersions(
 ): Promise<VersionComparison>
 ```
 
-`CompareVersionsOptions` accepts `{ strict?: boolean }`.
-`CompareOoxmlDocumentsOptions` adds optional `fromVersionId`, `toVersionId`,
-`fromContentHash`, `toContentHash`, and `byteIdentical`.
+`CompareVersionsOptions` accepts `{ strict?: boolean, format?: DocumentFormat }`.
+`CompareDocumentsOptions` and `CompareOoxmlDocumentsOptions` add optional
+`fromVersionId`, `toVersionId`, `fromContentHash`, `toContentHash`, and
+`byteIdentical`.
 
-`compareVersionSnapshots` verifies both snapshot hashes, parses both packages
-with `@scribo/ooxml`, short-circuits byte-identical snapshots, and reports both
-version IDs and content hashes. `compareVersions` verifies the adapter's linear
-chain, loads both verified versions, and delegates to snapshot comparison.
-Comparison is directional: `from` is before and `to` is after. Comparison never
-mutates snapshots or persistence.
+`compareDocuments` compares two neutral documents. `compareOoxmlDocuments` is a
+thin Word wrapper that converts both parsed documents with `toTrackedDocument`
+before calling `compareDocuments`. `compareVersionSnapshots` verifies both
+snapshot hashes, reads both documents through `options.format ?? docxFormat`,
+short-circuits byte-identical snapshots, and reports both version IDs and
+content hashes. `compareVersions` verifies the adapter's linear chain, loads
+both verified versions, and delegates to snapshot comparison with the tracker's
+configured format. Comparison is directional: `from` is before and `to` is
+after. Comparison never mutates snapshots or persistence.
 
 ### Result shape
 
@@ -484,9 +563,11 @@ tracker.blameSentence(
 ): Promise<SentenceBlame>
 ```
 
-`BlameOptions` accepts `{ strict?: boolean }`. `blameVersion` defaults to the
-latest version. `blameParagraph` and `blameSentence` apply the same blame walk
-and refuse a missing paragraph or sentence with `unresolvable_identity`.
+`BlameOptions` accepts `{ strict?: boolean, format?: DocumentFormat }`.
+`blameVersion` defaults to the latest version and uses the tracker's configured
+format (defaulting to `docxFormat`). `blameParagraph` and `blameSentence` apply
+the same blame walk and refuse a missing paragraph or sentence with
+`unresolvable_identity`.
 
 `splitParagraphSentences` is synchronous and returns ordered `SentenceSpan`
 values with `index`, trimmed `text`, `startOffset`, and `endOffset`. It splits on
@@ -494,9 +575,9 @@ sentence punctuation followed by whitespace or end of text, handling common
 abbreviations and trailing closing quotes or brackets. Blank text returns `[]`.
 
 `blameVersionChain` verifies that the supplied snapshots form a valid chain,
-verifies every snapshot hash, parses them in canonical order, and walks them
-from oldest to latest. An empty snapshot list returns an empty result with
-`latestVersionId: null`.
+verifies every snapshot hash, reads them in canonical order through
+`options.format ?? docxFormat`, and walks them from oldest to latest. An empty
+snapshot list returns an empty result with `latestVersionId: null`.
 
 ### Blame result and attribution rules
 
@@ -585,12 +666,13 @@ the first chain issue. It does not load bytes, hash content, or resolve
 locators.
 
 `verifyAnchorLocator(document, locator, versionId)` is a synchronous helper
-that returns a `TrackerRefusal` or `null`. It resolves `storyPartName`,
-`paragraphId`, and `sentenceIndex` (using `splitParagraphSentences` across the
-paragraph or matching story paragraphs), and checks `startOffset`/`endOffset`
-against the anchored paragraph text, or against story paragraph texts joined by
-newlines when no paragraph is named. Failures return `unresolvable_identity`
-with locator context.
+over the neutral `TrackedDocument` that returns a `TrackerRefusal` or `null`.
+`verifyOoxmlAnchorLocator` is its Word compatibility wrapper. It resolves
+`storyPartName`, `paragraphId`, and `sentenceIndex` (using
+`splitParagraphSentences` across the paragraph or matching story paragraphs),
+and checks `startOffset`/`endOffset` against the anchored paragraph text, or
+against story paragraph texts joined by newlines when no paragraph is named.
+Failures return `unresolvable_identity` with locator context.
 
 `tracker.verifyAnchor(anchor, options?)` is async and performs full
 verification:
@@ -600,9 +682,10 @@ verification:
 2. Run `verifyVersionAnchor` metadata validation.
 3. Load the anchored snapshot through `loadVerifiedVersion`, verifying chain
    metadata and SHA-256 bytes; tampering returns `integrity_mismatch`.
-4. When a locator is present, parse the verified package and run
-   `verifyAnchorLocator`; parse failure returns `invalid_package` and locator
-   failure returns `unresolvable_identity`.
+4. When a locator is present, read the verified bytes through the tracker's
+   configured format (default `docxFormat`) and run `verifyAnchorLocator`;
+   format reading failure returns `invalid_package` and locator failure returns
+   `unresolvable_identity`.
 5. Return `{ valid: true, meta }` only when all checks pass. Unexpected
    non-tracker errors propagate.
 
@@ -662,8 +745,9 @@ Error normalisation:
 
 - `toTrackerRefusalError(error, context?)` returns an existing
   `TrackerRefusalError`, maps `DocumentPersistenceError` codes one-to-one, maps
-  `OoxmlError` codes to `invalid_package`, `unresolvable_identity`, or
-  `unsupported_construct`, and rethrows any other error unchanged.
+  `DocumentFormatError` to `invalid_package`, maps `OoxmlError` codes to
+  `invalid_package`, `unresolvable_identity`, or `unsupported_construct`, and
+  rethrows any other error unchanged.
 - `asTrackerRefusalError(error, context?)` performs the same conversion for
   expected error types and returns `null` for unexpected errors.
 - `isTrackerRefusalError(error)` narrows to `TrackerRefusalError`.

@@ -1,5 +1,4 @@
 import type { DocumentVersionLineage } from '@scribo/contracts'
-import { OoxmlError, parseDocx } from '@scribo/ooxml'
 import type {
   DocumentPersistenceAdapter,
   DocumentVersionMeta,
@@ -33,6 +32,12 @@ import {
   type VersionComparison,
 } from './compare'
 import { toTrackerRefusalError, TrackerRefusalError } from './errors'
+import { docxFormat } from './formats/docx/format'
+import {
+  DocumentFormatError,
+  type DocumentFormat,
+  type TrackedDocument,
+} from './model'
 import type { TrackerRefusal, VersionAnchor } from './schema'
 
 export type HistoryListing = {
@@ -73,6 +78,10 @@ export type RestoreResult = {
   readonly previousLatestVersionId: string | null
   readonly identical: boolean
   readonly identicalContent: boolean
+}
+
+export type HistoryTrackerOptions = {
+  readonly format?: DocumentFormat
 }
 
 export interface DocumentHistoryTracker {
@@ -155,7 +164,9 @@ async function loadAdapterVersions(
 
 export function createHistoryTracker(
   adapter: DocumentPersistenceAdapter,
+  options: HistoryTrackerOptions = {},
 ): DocumentHistoryTracker {
+  const format = options.format ?? docxFormat
   async function listHistory(documentId: string): Promise<HistoryListing> {
     const rawVersions = await loadAdapterVersions(adapter, documentId)
     const report = verifyVersionChain(rawVersions)
@@ -402,7 +413,10 @@ export function createHistoryTracker(
     assertValidVersionChain(versions)
     const fromSnapshot = await loadVerifiedVersion(documentId, fromVersionId)
     const toSnapshot = await loadVerifiedVersion(documentId, toVersionId)
-    return compareVersionSnapshots(fromSnapshot, toSnapshot, options)
+    return compareVersionSnapshots(fromSnapshot, toSnapshot, {
+      ...options,
+      format: options?.format ?? format,
+    })
   }
 
   async function blameVersion(
@@ -414,7 +428,10 @@ export function createHistoryTracker(
     throwInvalidChain(listing.report)
     const targetVersionId = versionId ?? listing.latestVersionId
     if (targetVersionId === null) {
-      return blameVersionChain([], options)
+      return blameVersionChain([], {
+        ...options,
+        format: options?.format ?? format,
+      })
     }
     const ancestry = getVersionAncestry(listing.versions, targetVersionId)
     const snapshots: DocumentVersionSnapshot[] = []
@@ -432,7 +449,10 @@ export function createHistoryTracker(
       }
       snapshots.push(snapshot)
     }
-    return blameVersionChain(snapshots, options)
+    return blameVersionChain(snapshots, {
+      ...options,
+      format: options?.format ?? format,
+    })
   }
 
   async function blameParagraph(
@@ -520,11 +540,11 @@ export function createHistoryTracker(
     }
 
     if (anchor.locator !== undefined) {
-      let document
+      let document: TrackedDocument
       try {
-        document = await parseDocx(snapshot.bytes)
+        document = await format.read(snapshot.bytes)
       } catch (error) {
-        if (error instanceof OoxmlError) {
+        if (error instanceof DocumentFormatError) {
           return {
             valid: false,
             refusal: new TrackerRefusalError(

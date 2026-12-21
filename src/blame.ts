@@ -1,13 +1,20 @@
-import type {
-  DocumentChangeWire,
-  DocumentParagraphWire,
-  DocumentStoryWire,
-} from '@scribo/contracts'
-import type { DocumentVersionMeta, DocumentVersionSnapshot } from '@scribo/core'
-import { OoxmlError, parseDocx, type OoxmlDocument } from '@scribo/ooxml'
-
-import { verifySnapshotIntegrity, verifyVersionChain } from './chain'
+import {
+  verifySnapshotIntegrity,
+  verifyVersionChain,
+  type DocumentVersionMeta,
+  type DocumentVersionSnapshot,
+} from './chain'
 import { TrackerRefusalError } from './errors'
+import { docxFormat } from './formats/docx/format'
+import {
+  DocumentFormatError,
+  trackedParagraphId,
+  type DocumentFormat,
+  type TrackedDocument,
+  type TrackedParagraph,
+  type TrackedRevision,
+  type TrackedStory,
+} from './model'
 import type { TrackerRefusal, TrackerRefusalCode } from './schema'
 import { alignSimilarityMatches } from './similarity'
 
@@ -183,6 +190,7 @@ export type DocumentBlame = {
 
 export type BlameOptions = {
   readonly strict?: boolean
+  readonly format?: DocumentFormat
 }
 
 type BaseChangeSource = 'initial_version' | 'version_save' | 'restored_version'
@@ -196,7 +204,8 @@ type SentenceState = {
 
 type ParagraphState = {
   readonly storyPartName: string
-  readonly paragraph: DocumentParagraphWire
+  readonly paragraphId: string
+  readonly paragraph: TrackedParagraph
   readonly text: string
   readonly resolved: boolean
   readonly attribution: AttributionRecord | null
@@ -225,14 +234,14 @@ type VersionProcessingContext = {
   readonly restoreOf: string | undefined
   readonly activeChangesByParagraph: ReadonlyMap<
     string,
-    readonly DocumentChangeWire[]
+    readonly TrackedRevision[]
   >
   readonly undecidableByParagraph: ReadonlyMap<string, TrackerRefusal>
   readonly recordRefusal: (refusal: TrackerRefusal) => TrackerRefusal
 }
 
-function paragraphText(paragraph: DocumentParagraphWire): string {
-  return paragraph.runs.map((run) => run.text).join('')
+function paragraphText(paragraph: TrackedParagraph): string {
+  return paragraph.text
 }
 
 function countTexts(texts: readonly string[]): Map<string, number> {
@@ -259,10 +268,10 @@ function paragraphChangeKey(
   return `${storyPartName}\u0000${paragraphId}`
 }
 
-function changeIdentityKey(change: DocumentChangeWire): string {
-  return change.ooxmlId === undefined
-    ? `id:${change.storyPartName}:${change.id}`
-    : `ooxml:${change.storyPartName}:${change.ooxmlId}`
+function changeIdentityKey(change: TrackedRevision): string {
+  return change.sourceId === undefined
+    ? `id:${change.storyId}:${change.id}`
+    : `ooxml:${change.storyId}:${change.sourceId}`
 }
 
 function makeRefusal(input: {
@@ -309,7 +318,7 @@ type ChangeAttributionResult =
 
 function tryAttributionForChange(
   context: VersionProcessingContext,
-  change: DocumentChangeWire,
+  change: TrackedRevision,
   paragraphId: string,
 ): ChangeAttributionResult {
   const trackedAuthor = change.author
@@ -330,9 +339,9 @@ function tryAttributionForChange(
     const refusal = context.recordRefusal(
       makeRefusal({
         code: 'unresolvable_identity',
-        message: `Tracked change ${change.id} in ${change.storyPartName} is missing ${missing.join(' and ')} metadata.`,
+        message: `Tracked change ${change.id} in ${change.storyId} is missing ${missing.join(' and ')} metadata.`,
         versionId: context.meta.versionId,
-        partName: change.storyPartName,
+        partName: change.storyId,
         paragraphId: change.paragraphId ?? paragraphId,
       }),
     )
@@ -353,36 +362,32 @@ function tryAttributionForChange(
       date: trackedDate,
       createdAt: context.meta.createdAt,
       reason: context.meta.reason,
-      ...(change.ooxmlId === undefined ? {} : { ooxmlId: change.ooxmlId }),
+      ...(change.sourceId === undefined ? {} : { ooxmlId: change.sourceId }),
       trackedAuthor,
       trackedDate,
     },
   }
 }
 
-function changeMatchesText(change: DocumentChangeWire, text: string): boolean {
+function changeMatchesText(change: TrackedRevision, text: string): boolean {
   if (change.text.length === 0) return false
   return text.includes(change.text) || change.text.includes(text)
 }
 
 function selectChangeForSentence(
-  changes: readonly DocumentChangeWire[],
+  changes: readonly TrackedRevision[],
   text: string,
-): DocumentChangeWire | undefined {
+): TrackedRevision | undefined {
   return changes.find((change) => changeMatchesText(change, text))
 }
 
 function alignParagraphsForBlame(
-  previousParagraphs: readonly DocumentParagraphWire[],
+  previousParagraphs: readonly TrackedParagraph[],
   previousTexts: readonly string[],
-  currentParagraphs: readonly DocumentParagraphWire[],
+  currentParagraphs: readonly TrackedParagraph[],
 ): AlignmentResult {
-  const previousIds = previousParagraphs.map(
-    (paragraph) => paragraph.sourceParaId,
-  )
-  const currentIds = currentParagraphs.map(
-    (paragraph) => paragraph.sourceParaId,
-  )
+  const previousIds = previousParagraphs.map((paragraph) => paragraph.sourceId)
+  const currentIds = currentParagraphs.map((paragraph) => paragraph.sourceId)
   const previousIdCounts = countValues(previousIds)
   const currentIdCounts = countValues(currentIds)
   const previousTextCounts = countTexts(previousTexts)
@@ -466,15 +471,11 @@ function alignParagraphsForBlame(
   const similarity = alignSimilarityMatches({
     fromParagraphs: previousParagraphs.map((paragraph, index) => ({
       text: previousTexts[index] ?? paragraphText(paragraph),
-      ...(paragraph.styleId === undefined
-        ? {}
-        : { styleId: paragraph.styleId }),
+      ...(paragraph.style === undefined ? {} : { style: paragraph.style }),
     })),
     toParagraphs: currentParagraphs.map((paragraph, index) => ({
       text: currentTexts[index] ?? paragraphText(paragraph),
-      ...(paragraph.styleId === undefined
-        ? {}
-        : { styleId: paragraph.styleId }),
+      ...(paragraph.style === undefined ? {} : { style: paragraph.style }),
     })),
     matches: matches.map((match) => ({
       fromIndex: match.previousIndex,
@@ -544,13 +545,15 @@ function copySentenceState(
 
 function unresolvedParagraphState(
   storyPartName: string,
-  paragraph: DocumentParagraphWire,
+  paragraphId: string,
+  paragraph: TrackedParagraph,
   text: string,
   spans: readonly SentenceSpan[],
   refusal: TrackerRefusal,
 ): ParagraphState {
   return {
     storyPartName,
+    paragraphId,
     paragraph,
     text,
     resolved: false,
@@ -567,7 +570,7 @@ function unresolvedParagraphState(
 
 function sentenceAttributionState(
   context: VersionProcessingContext,
-  usableChanges: readonly DocumentChangeWire[],
+  usableChanges: readonly TrackedRevision[],
   span: SentenceSpan,
   baseAttribution: AttributionRecord,
   paragraphId: string,
@@ -593,7 +596,8 @@ function sentenceAttributionState(
 
 function paragraphStateFrom(
   storyPartName: string,
-  paragraph: DocumentParagraphWire,
+  paragraphId: string,
+  paragraph: TrackedParagraph,
   text: string,
   sentences: readonly SentenceState[],
   attribution: AttributionRecord | null,
@@ -601,6 +605,7 @@ function paragraphStateFrom(
 ): ParagraphState {
   return {
     storyPartName,
+    paragraphId,
     paragraph,
     text,
     resolved: refusal === undefined,
@@ -612,15 +617,16 @@ function paragraphStateFrom(
 
 function processParagraph(
   storyPartName: string,
-  paragraph: DocumentParagraphWire,
+  paragraph: TrackedParagraph,
   index: number,
   previousStates: readonly ParagraphState[],
   alignment: AlignmentResult,
   context: VersionProcessingContext,
 ): ParagraphState {
+  const paragraphId = trackedParagraphId(paragraph, index)
   const text = paragraphText(paragraph)
   const spans = splitParagraphSentences(text)
-  const key = paragraphChangeKey(storyPartName, paragraph.id)
+  const key = paragraphChangeKey(storyPartName, paragraphId)
   const undecidableRefusal = context.undecidableByParagraph.get(key)
   const usableChanges = context.activeChangesByParagraph.get(key) ?? []
   const baseAttribution = attributionForSource(
@@ -635,6 +641,7 @@ function processParagraph(
     if (refusal === undefined) return state
     return unresolvedParagraphState(
       storyPartName,
+      paragraphId,
       paragraph,
       text,
       spans,
@@ -651,16 +658,17 @@ function processParagraph(
         context.recordRefusal(
           makeRefusal({
             code: 'unresolvable_identity',
-            message: `Paragraph ${paragraph.id} has an unresolved previous attribution.`,
+            message: `Paragraph ${paragraphId} has an unresolved previous attribution.`,
             versionId: context.meta.versionId,
             partName: storyPartName,
-            paragraphId: paragraph.id,
+            paragraphId: paragraphId,
           }),
         )
       context.recordRefusal(refusal)
       return resolveState(
         unresolvedParagraphState(
           storyPartName,
+          paragraphId,
           paragraph,
           text,
           spans,
@@ -679,7 +687,7 @@ function processParagraph(
         const attempt = tryAttributionForChange(
           context,
           activeMatches[0],
-          paragraph.id,
+          paragraphId,
         )
         if (attempt.ok) paragraphAttribution = attempt.attribution
         else {
@@ -697,7 +705,7 @@ function processParagraph(
           const attempt = tryAttributionForChange(
             context,
             matchedChange,
-            paragraph.id,
+            paragraphId,
           )
           if (!attempt.ok) {
             return {
@@ -715,6 +723,7 @@ function processParagraph(
       return resolveState(
         paragraphStateFrom(
           storyPartName,
+          paragraphId,
           paragraph,
           text,
           sentences,
@@ -735,10 +744,10 @@ function processParagraph(
         const refusal = context.recordRefusal(
           makeRefusal({
             code: 'ambiguous_identity',
-            message: `Sentence ${span.index} in paragraph ${paragraph.id} matches multiple sentences.`,
+            message: `Sentence ${span.index} in paragraph ${paragraphId} matches multiple sentences.`,
             versionId: context.meta.versionId,
             partName: storyPartName,
-            paragraphId: paragraph.id,
+            paragraphId: paragraphId,
           }),
         )
         return { span, resolved: false, attribution: null, refusal }
@@ -757,7 +766,7 @@ function processParagraph(
               const attempt = tryAttributionForChange(
                 context,
                 matchedChange,
-                paragraph.id,
+                paragraphId,
               )
               if (!attempt.ok) {
                 return {
@@ -777,10 +786,10 @@ function processParagraph(
         const refusal = context.recordRefusal(
           makeRefusal({
             code: 'ambiguous_identity',
-            message: `Sentence ${span.index} in paragraph ${paragraph.id} matches multiple previous sentences.`,
+            message: `Sentence ${span.index} in paragraph ${paragraphId} matches multiple previous sentences.`,
             versionId: context.meta.versionId,
             partName: storyPartName,
-            paragraphId: paragraph.id,
+            paragraphId: paragraphId,
           }),
         )
         return { span, resolved: false, attribution: null, refusal }
@@ -790,7 +799,7 @@ function processParagraph(
         usableChanges,
         span,
         baseAttribution,
-        paragraph.id,
+        paragraphId,
       )
     })
     const activeForParagraph =
@@ -801,7 +810,7 @@ function processParagraph(
       const attempt = tryAttributionForChange(
         context,
         activeForParagraph[0],
-        paragraph.id,
+        paragraphId,
       )
       if (attempt.ok) paragraphAttribution = attempt.attribution
       else {
@@ -812,6 +821,7 @@ function processParagraph(
     return resolveState(
       paragraphStateFrom(
         storyPartName,
+        paragraphId,
         paragraph,
         text,
         sentences,
@@ -828,15 +838,22 @@ function processParagraph(
         code: ambiguityCode,
         message:
           ambiguityCode === 'ambiguous_identity'
-            ? `Paragraph ${paragraph.id} has an ambiguous identity across versions.`
-            : `Paragraph ${paragraph.id} could not be matched to the previous version.`,
+            ? `Paragraph ${paragraphId} has an ambiguous identity across versions.`
+            : `Paragraph ${paragraphId} could not be matched to the previous version.`,
         versionId: context.meta.versionId,
         partName: storyPartName,
-        paragraphId: paragraph.id,
+        paragraphId: paragraphId,
       }),
     )
     return resolveState(
-      unresolvedParagraphState(storyPartName, paragraph, text, spans, refusal),
+      unresolvedParagraphState(
+        storyPartName,
+        paragraphId,
+        paragraph,
+        text,
+        spans,
+        refusal,
+      ),
     )
   }
 
@@ -846,7 +863,7 @@ function processParagraph(
       usableChanges,
       span,
       baseAttribution,
-      paragraph.id,
+      paragraphId,
     ),
   )
   const activeForParagraph =
@@ -857,7 +874,7 @@ function processParagraph(
     const attempt = tryAttributionForChange(
       context,
       activeForParagraph[0],
-      paragraph.id,
+      paragraphId,
     )
     if (attempt.ok) paragraphAttribution = attempt.attribution
     else {
@@ -868,6 +885,7 @@ function processParagraph(
   return resolveState(
     paragraphStateFrom(
       storyPartName,
+      paragraphId,
       paragraph,
       text,
       sentences,
@@ -878,7 +896,7 @@ function processParagraph(
 }
 
 function processStory(
-  story: DocumentStoryWire,
+  story: TrackedStory,
   previousStates: readonly ParagraphState[],
   context: VersionProcessingContext,
 ): readonly ParagraphState[] {
@@ -891,7 +909,7 @@ function processStory(
   )
   return story.paragraphs.map((paragraph, index) =>
     processParagraph(
-      story.partName,
+      story.id,
       paragraph,
       index,
       previousStates,
@@ -902,7 +920,7 @@ function processStory(
 }
 
 function undecidableRefusalForChange(
-  change: DocumentChangeWire,
+  change: TrackedRevision,
   meta: DocumentVersionMeta,
 ): TrackerRefusal {
   const undecidable = change.undecidable ?? 'unsupported-move'
@@ -911,9 +929,9 @@ function undecidableRefusalForChange(
       undecidable === 'missing-property-snapshot'
         ? 'missing_property_snapshot'
         : 'unsupported_construct',
-    message: `Tracked change ${change.id} in ${change.storyPartName} cannot be resolved (${undecidable}).`,
+    message: `Tracked change ${change.id} in ${change.storyId} cannot be resolved (${undecidable}).`,
     versionId: meta.versionId,
-    partName: change.storyPartName,
+    partName: change.storyId,
     ...(change.paragraphId === undefined
       ? {}
       : { paragraphId: change.paragraphId }),
@@ -922,11 +940,12 @@ function undecidableRefusalForChange(
 
 async function parseSnapshotForBlame(
   snapshot: DocumentVersionSnapshot,
-): Promise<OoxmlDocument> {
+  format: DocumentFormat,
+): Promise<TrackedDocument> {
   try {
-    return await parseDocx(snapshot.bytes)
+    return await format.read(snapshot.bytes)
   } catch (error) {
-    if (error instanceof OoxmlError) {
+    if (error instanceof DocumentFormatError) {
       throw new TrackerRefusalError(
         'invalid_package',
         `Version ${snapshot.meta.versionId} could not be parsed as a document package.`,
@@ -1007,17 +1026,18 @@ export async function blameVersionChain(
     return refusal
   }
 
-  let previousModel: OoxmlDocument['model'] | undefined
+  let previousModel: TrackedDocument | undefined
   let previousStatesByStory = new Map<string, readonly ParagraphState[]>()
-  const modelsByVersion = new Map<string, OoxmlDocument['model']>()
+  const modelsByVersion = new Map<string, TrackedDocument>()
   const statesByVersion = new Map<
     string,
     Map<string, readonly ParagraphState[]>
   >()
+  const format = options.format ?? docxFormat
   let versionIndex = 0
 
   for (const snapshot of orderedSnapshots) {
-    const document = await parseSnapshotForBlame(snapshot)
+    const document = await parseSnapshotForBlame(snapshot, format)
     const meta = snapshot.meta
     const restoreOf = restoredFrom.get(meta.versionId)
     const source: BaseChangeSource =
@@ -1036,13 +1056,13 @@ export async function blameVersionChain(
     const previousChangeKeys = new Set(
       (baselineModel?.changes ?? []).map(changeIdentityKey),
     )
-    const activeChangesByParagraph = new Map<string, DocumentChangeWire[]>()
+    const activeChangesByParagraph = new Map<string, TrackedRevision[]>()
     const undecidableByParagraph = new Map<string, TrackerRefusal>()
-    for (const change of document.model.changes) {
+    for (const change of document.changes) {
       const key =
         change.paragraphId === undefined
           ? undefined
-          : paragraphChangeKey(change.storyPartName, change.paragraphId)
+          : paragraphChangeKey(change.storyId, change.paragraphId)
       if (change.undecidable !== undefined) {
         const refusal = recordRefusal(undecidableRefusalForChange(change, meta))
         if (key !== undefined && !undecidableByParagraph.has(key)) {
@@ -1067,20 +1087,16 @@ export async function blameVersionChain(
       recordRefusal,
     }
     const nextStatesByStory = new Map<string, readonly ParagraphState[]>()
-    for (const story of document.model.stories) {
+    for (const story of document.stories) {
       nextStatesByStory.set(
-        story.partName,
-        processStory(
-          story,
-          baselineStatesByStory.get(story.partName) ?? [],
-          context,
-        ),
+        story.id,
+        processStory(story, baselineStatesByStory.get(story.id) ?? [], context),
       )
     }
     statesByVersion.set(meta.versionId, nextStatesByStory)
-    modelsByVersion.set(meta.versionId, document.model)
+    modelsByVersion.set(meta.versionId, document)
     previousStatesByStory = nextStatesByStory
-    previousModel = document.model
+    previousModel = document
     versionIndex += 1
   }
 
@@ -1091,7 +1107,7 @@ export async function blameVersionChain(
         const attribution = sentence.attribution
         return {
           storyPartName: state.storyPartName,
-          paragraphId: state.paragraph.id,
+          paragraphId: state.paragraphId,
           sentenceIndex: sentence.span.index,
           text: sentence.span.text,
           startOffset: sentence.span.startOffset,
@@ -1115,10 +1131,10 @@ export async function blameVersionChain(
       const attribution = state.attribution
       paragraphs.push({
         storyPartName: state.storyPartName,
-        paragraphId: state.paragraph.id,
-        ...(state.paragraph.sourceParaId === undefined
+        paragraphId: state.paragraphId,
+        ...(state.paragraph.sourceId === undefined
           ? {}
-          : { sourceParaId: state.paragraph.sourceParaId }),
+          : { sourceParaId: state.paragraph.sourceId }),
         text: state.text,
         resolved: state.resolved,
         changeSource: attribution?.changeSource ?? null,

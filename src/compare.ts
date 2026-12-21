@@ -1,13 +1,19 @@
-import type {
-  DocumentChangeWire,
-  DocumentParagraphWire,
-  DocumentStoryWire,
-} from '@scribo/contracts'
-import type { DocumentVersionSnapshot } from '@scribo/core'
-import { OoxmlError, parseDocx, type OoxmlDocument } from '@scribo/ooxml'
-
-import { verifySnapshotIntegrity } from './chain'
+import { verifySnapshotIntegrity, type DocumentVersionSnapshot } from './chain'
 import { TrackerRefusalError } from './errors'
+import { docxFormat } from './formats/docx/format'
+import {
+  DocumentFormatError,
+  trackedParagraphId,
+  type DocumentFormat,
+  type TrackedDocument,
+  type TrackedParagraph,
+  type TrackedRevision,
+  type TrackedRevisionElementName,
+  type TrackedRevisionKind,
+  type TrackedRevisionUndecidable,
+  type TrackedStory,
+  type TrackedTable,
+} from './model'
 import type { TrackerRefusal } from './schema'
 import { alignSimilarityMatches } from './similarity'
 
@@ -56,8 +62,8 @@ export type TableComparison = {
 
 export type AttributedChange = {
   readonly id: string
-  readonly kind: DocumentChangeWire['kind']
-  readonly elementName: DocumentChangeWire['elementName']
+  readonly kind: TrackedRevisionKind
+  readonly elementName: TrackedRevisionElementName
   readonly author?: string
   readonly date?: string
   readonly ooxmlId?: string
@@ -65,7 +71,7 @@ export type AttributedChange = {
   readonly paragraphId?: string
   readonly runId?: string
   readonly text: string
-  readonly undecidable?: DocumentChangeWire['undecidable']
+  readonly undecidable?: TrackedRevisionUndecidable
   readonly introducedInTarget: boolean
   readonly removedFromTarget?: boolean
 }
@@ -104,9 +110,10 @@ export type VersionComparison = {
 
 export type CompareVersionsOptions = {
   readonly strict?: boolean
+  readonly format?: DocumentFormat
 }
 
-export type CompareOoxmlDocumentsOptions = CompareVersionsOptions & {
+export type CompareDocumentsOptions = CompareVersionsOptions & {
   readonly fromVersionId?: string
   readonly toVersionId?: string
   readonly fromContentHash?: string
@@ -114,10 +121,12 @@ export type CompareOoxmlDocumentsOptions = CompareVersionsOptions & {
   readonly byteIdentical?: boolean
 }
 
+export type CompareOoxmlDocumentsOptions = CompareDocumentsOptions
+
 type StoryPair = {
   readonly partName: string
-  readonly from?: DocumentStoryWire
-  readonly to?: DocumentStoryWire
+  readonly from?: TrackedStory
+  readonly to?: TrackedStory
 }
 
 type ParagraphMatch = {
@@ -133,44 +142,26 @@ type MatchResult = {
 }
 
 function storyPairs(
-  fromModel: OoxmlDocument['model'],
-  toModel: OoxmlDocument['model'],
+  fromDocument: TrackedDocument,
+  toDocument: TrackedDocument,
 ): readonly StoryPair[] {
   const pairs = new Map<
     string,
-    { partName: string; from?: DocumentStoryWire; to?: DocumentStoryWire }
+    { partName: string; from?: TrackedStory; to?: TrackedStory }
   >()
-  for (const story of fromModel.stories) {
-    pairs.set(story.partName, { partName: story.partName, from: story })
+  for (const story of fromDocument.stories) {
+    pairs.set(story.id, { partName: story.id, from: story })
   }
-  for (const story of toModel.stories) {
-    const existing = pairs.get(story.partName)
+  for (const story of toDocument.stories) {
+    const existing = pairs.get(story.id)
     if (existing) existing.to = story
-    else pairs.set(story.partName, { partName: story.partName, to: story })
+    else pairs.set(story.id, { partName: story.id, to: story })
   }
   return [...pairs.values()]
 }
 
-function paragraphText(paragraph: DocumentParagraphWire): string {
-  return paragraph.runs.map((run) => run.text).join('')
-}
-
-function runFormatSignature(
-  run: DocumentParagraphWire['runs'][number],
-): string {
-  return JSON.stringify([
-    run.styleId ?? null,
-    run.hyperlinkTarget ?? null,
-    run.preservedXmlFragments,
-  ])
-}
-
-function paragraphFormatSignature(paragraph: DocumentParagraphWire): string {
-  return JSON.stringify([
-    paragraph.styleId ?? null,
-    paragraph.preservedXmlFragments,
-    paragraph.runs.map(runFormatSignature),
-  ])
+function paragraphText(paragraph: TrackedParagraph): string {
+  return paragraph.text
 }
 
 function countBy<T>(
@@ -187,8 +178,8 @@ function countBy<T>(
 }
 
 function alignParagraphs(
-  fromParagraphs: readonly DocumentParagraphWire[],
-  toParagraphs: readonly DocumentParagraphWire[],
+  fromParagraphs: readonly TrackedParagraph[],
+  toParagraphs: readonly TrackedParagraph[],
   byteIdentical = false,
 ): MatchResult {
   if (byteIdentical) {
@@ -201,8 +192,8 @@ function alignParagraphs(
       const toParagraph = toParagraphs[index]
       if (!fromParagraph || !toParagraph) continue
       const alignment: ParagraphMatch['alignment'] =
-        fromParagraph.sourceParaId !== undefined &&
-        fromParagraph.sourceParaId === toParagraph.sourceParaId
+        fromParagraph.sourceId !== undefined &&
+        fromParagraph.sourceId === toParagraph.sourceId
           ? 'source_para_id'
           : 'text'
       matches.push({ fromIndex: index, toIndex: index, alignment })
@@ -213,26 +204,23 @@ function alignParagraphs(
   }
   const fromIdCounts = countBy(
     fromParagraphs,
-    (paragraph) => paragraph.sourceParaId,
+    (paragraph) => paragraph.sourceId,
   )
-  const toIdCounts = countBy(
-    toParagraphs,
-    (paragraph) => paragraph.sourceParaId,
-  )
+  const toIdCounts = countBy(toParagraphs, (paragraph) => paragraph.sourceId)
   const fromTextCounts = countBy(fromParagraphs, paragraphText)
   const toTextCounts = countBy(toParagraphs, paragraphText)
 
   const ambiguousFrom = new Set<number>()
   const ambiguousTo = new Set<number>()
   for (let index = 0; index < fromParagraphs.length; index += 1) {
-    const id = fromParagraphs[index].sourceParaId
+    const id = fromParagraphs[index].sourceId
     if (id === undefined) continue
     if ((fromIdCounts.get(id) ?? 0) > 1 || (toIdCounts.get(id) ?? 0) > 1) {
       ambiguousFrom.add(index)
     }
   }
   for (let index = 0; index < toParagraphs.length; index += 1) {
-    const id = toParagraphs[index].sourceParaId
+    const id = toParagraphs[index].sourceId
     if (id === undefined) continue
     if ((toIdCounts.get(id) ?? 0) > 1 || (fromIdCounts.get(id) ?? 0) > 1) {
       ambiguousTo.add(index)
@@ -246,12 +234,12 @@ function alignParagraphs(
   const toBySourceId = new Map<string, number>()
   for (let index = 0; index < toParagraphs.length; index += 1) {
     if (ambiguousTo.has(index)) continue
-    const id = toParagraphs[index].sourceParaId
+    const id = toParagraphs[index].sourceId
     if (id !== undefined) toBySourceId.set(id, index)
   }
   for (let fromIndex = 0; fromIndex < fromParagraphs.length; fromIndex += 1) {
     if (ambiguousFrom.has(fromIndex)) continue
-    const id = fromParagraphs[fromIndex].sourceParaId
+    const id = fromParagraphs[fromIndex].sourceId
     if (id === undefined) continue
     const toIndex = toBySourceId.get(id)
     if (toIndex === undefined) continue
@@ -287,15 +275,11 @@ function alignParagraphs(
   const similarity = alignSimilarityMatches({
     fromParagraphs: fromParagraphs.map((paragraph) => ({
       text: paragraphText(paragraph),
-      ...(paragraph.styleId === undefined
-        ? {}
-        : { styleId: paragraph.styleId }),
+      ...(paragraph.style === undefined ? {} : { style: paragraph.style }),
     })),
     toParagraphs: toParagraphs.map((paragraph) => ({
       text: paragraphText(paragraph),
-      ...(paragraph.styleId === undefined
-        ? {}
-        : { styleId: paragraph.styleId }),
+      ...(paragraph.style === undefined ? {} : { style: paragraph.style }),
     })),
     matches: matches.map((match) => ({
       fromIndex: match.fromIndex,
@@ -425,24 +409,23 @@ function diffTokens(fromText: string, toText: string): TextDeltaSegment[] {
 
 function makeRemovedParagraph(
   storyPartName: string,
-  paragraph: DocumentParagraphWire,
+  paragraph: TrackedParagraph,
+  paragraphId: string,
 ): ParagraphComparison {
   const text = paragraphText(paragraph)
   return {
     kind: 'removed',
     storyPartName,
-    paragraphId: paragraph.id,
-    fromParagraphId: paragraph.id,
+    paragraphId,
+    fromParagraphId: paragraphId,
     toParagraphId: null,
-    ...(paragraph.sourceParaId === undefined
+    ...(paragraph.sourceId === undefined
       ? {}
-      : { sourceParaId: paragraph.sourceParaId }),
+      : { sourceParaId: paragraph.sourceId }),
     text,
     fromText: text,
     toText: '',
-    ...(paragraph.styleId === undefined
-      ? {}
-      : { fromStyleId: paragraph.styleId }),
+    ...(paragraph.style === undefined ? {} : { fromStyleId: paragraph.style }),
     formatChanged: false,
     deltas: text.length === 0 ? [] : [{ kind: 'removed', text }],
     alignment: 'none',
@@ -451,24 +434,23 @@ function makeRemovedParagraph(
 
 function makeAddedParagraph(
   storyPartName: string,
-  paragraph: DocumentParagraphWire,
+  paragraph: TrackedParagraph,
+  paragraphId: string,
 ): ParagraphComparison {
   const text = paragraphText(paragraph)
   return {
     kind: 'added',
     storyPartName,
-    paragraphId: paragraph.id,
+    paragraphId,
     fromParagraphId: null,
-    toParagraphId: paragraph.id,
-    ...(paragraph.sourceParaId === undefined
+    toParagraphId: paragraphId,
+    ...(paragraph.sourceId === undefined
       ? {}
-      : { sourceParaId: paragraph.sourceParaId }),
+      : { sourceParaId: paragraph.sourceId }),
     text,
     fromText: '',
     toText: text,
-    ...(paragraph.styleId === undefined
-      ? {}
-      : { toStyleId: paragraph.styleId }),
+    ...(paragraph.style === undefined ? {} : { toStyleId: paragraph.style }),
     formatChanged: false,
     deltas: text.length === 0 ? [] : [{ kind: 'added', text }],
     alignment: 'none',
@@ -477,15 +459,16 @@ function makeAddedParagraph(
 
 function makeMatchedParagraph(
   storyPartName: string,
-  fromParagraph: DocumentParagraphWire,
-  toParagraph: DocumentParagraphWire,
+  fromParagraph: TrackedParagraph,
+  toParagraph: TrackedParagraph,
   alignment: MatchedAlignment,
+  fromParagraphId: string,
+  toParagraphId: string,
 ): ParagraphComparison {
   const fromText = paragraphText(fromParagraph)
   const toText = paragraphText(toParagraph)
   const formatChanged =
-    paragraphFormatSignature(fromParagraph) !==
-    paragraphFormatSignature(toParagraph)
+    fromParagraph.formatSignature !== toParagraph.formatSignature
   const kind: ComparisonChangeKind =
     fromText === toText
       ? formatChanged
@@ -498,24 +481,24 @@ function makeMatchedParagraph(
         ? []
         : [{ kind: 'unchanged' as const, text: fromText }]
       : diffTokens(fromText, toText)
-  const sourceParaId = toParagraph.sourceParaId ?? fromParagraph.sourceParaId
+  const sourceParaId = toParagraph.sourceId ?? fromParagraph.sourceId
 
   return {
     kind,
     storyPartName,
-    paragraphId: toParagraph.id,
-    fromParagraphId: fromParagraph.id,
-    toParagraphId: toParagraph.id,
+    paragraphId: toParagraphId,
+    fromParagraphId,
+    toParagraphId,
     ...(sourceParaId === undefined ? {} : { sourceParaId }),
     text: toText,
     fromText,
     toText,
-    ...(fromParagraph.styleId === undefined
+    ...(fromParagraph.style === undefined
       ? {}
-      : { fromStyleId: fromParagraph.styleId }),
-    ...(toParagraph.styleId === undefined
+      : { fromStyleId: fromParagraph.style }),
+    ...(toParagraph.style === undefined
       ? {}
-      : { toStyleId: toParagraph.styleId }),
+      : { toStyleId: toParagraph.style }),
     formatChanged,
     deltas,
     alignment,
@@ -524,8 +507,8 @@ function makeMatchedParagraph(
 
 function compareStoryParagraphs(
   storyPartName: string,
-  fromParagraphs: readonly DocumentParagraphWire[],
-  toParagraphs: readonly DocumentParagraphWire[],
+  fromParagraphs: readonly TrackedParagraph[],
+  toParagraphs: readonly TrackedParagraph[],
   byteIdentical = false,
 ): readonly ParagraphComparison[] {
   const { matches, matchedFrom, matchedTo } = alignParagraphs(
@@ -545,6 +528,7 @@ function compareStoryParagraphs(
       comparison: makeRemovedParagraph(
         storyPartName,
         fromParagraphs[fromIndex],
+        trackedParagraphId(fromParagraphs[fromIndex], fromIndex),
       ),
     })
   }
@@ -567,10 +551,18 @@ function compareStoryParagraphs(
           fromParagraphs[match.fromIndex],
           toParagraphs[toIndex],
           match.alignment,
+          trackedParagraphId(fromParagraphs[match.fromIndex], match.fromIndex),
+          trackedParagraphId(toParagraphs[toIndex], toIndex),
         ),
       )
     } else if (!matchedTo.has(toIndex)) {
-      comparisons.push(makeAddedParagraph(storyPartName, toParagraphs[toIndex]))
+      comparisons.push(
+        makeAddedParagraph(
+          storyPartName,
+          toParagraphs[toIndex],
+          trackedParagraphId(toParagraphs[toIndex], toIndex),
+        ),
+      )
     }
   }
   while (removedCursor < removed.length) {
@@ -580,104 +572,21 @@ function compareStoryParagraphs(
   return comparisons
 }
 
-type ExtractedTable = {
-  readonly xml: string
-  readonly rowCount: number
-  readonly cellCount: number
-}
-
-function localTagName(tag: string): string | undefined {
-  const match = /^<\/?\s*(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)/u.exec(tag)
-  return match?.[1]
-}
-
-function extractTableXml(fragment: string): string[] {
-  const tables: string[] = []
-  const tagPattern = /<[^>]*>/g
-  let depth = 0
-  let start = -1
-  let match: RegExpExecArray | null
-  while ((match = tagPattern.exec(fragment)) !== null) {
-    const tag = match[0]
-    if (tag.startsWith('<!') || tag.startsWith('<?')) continue
-    const closing = tag.startsWith('</')
-    const local = localTagName(tag)
-    if (local !== 'tbl') continue
-    const selfClosing = /\/\s*>$/u.test(tag)
-    if (!closing) {
-      if (depth === 0) {
-        if (selfClosing) {
-          tables.push(fragment.slice(match.index, match.index + tag.length))
-        } else {
-          start = match.index
-          depth = 1
-        }
-      } else if (!selfClosing) {
-        depth += 1
-      }
-    } else if (depth > 0) {
-      depth -= 1
-      if (depth === 0 && start >= 0) {
-        tables.push(fragment.slice(start, match.index + tag.length))
-        start = -1
-      }
-    }
-  }
-  if (
-    tables.length === 0 &&
-    /<(?:[A-Za-z_][\w.-]*:)?tbl[\s/>]/u.test(fragment)
-  ) {
-    tables.push(fragment)
-  }
-  return tables
-}
-
-function countLocalTags(xml: string, localName: string): number {
-  const tagPattern = /<[^>]*>/g
-  let count = 0
-  let match: RegExpExecArray | null
-  while ((match = tagPattern.exec(xml)) !== null) {
-    const tag = match[0]
-    if (tag.startsWith('</') || tag.startsWith('<!') || tag.startsWith('<?')) {
-      continue
-    }
-    if (localTagName(tag) === localName) count += 1
-  }
-  return count
-}
-
-function extractStoryTables(
-  story: DocumentStoryWire | undefined,
-): readonly ExtractedTable[] {
-  if (!story) return []
-  const tables: ExtractedTable[] = []
-  for (const fragment of story.preservedXmlFragments) {
-    for (const xml of extractTableXml(fragment)) {
-      tables.push({
-        xml,
-        rowCount: countLocalTags(xml, 'tr'),
-        cellCount: countLocalTags(xml, 'tc'),
-      })
-    }
-  }
-  return tables
-}
-
 function makeTableComparison(
   kind: 'unchanged' | 'added' | 'removed' | 'modified',
   storyPartName: string,
   fromTableIndex: number | null,
   toTableIndex: number | null,
-  fromTable: ExtractedTable | undefined,
-  toTable: ExtractedTable | undefined,
+  fromTable: TrackedTable | undefined,
+  toTable: TrackedTable | undefined,
 ): TableComparison {
   return {
     kind,
     storyPartName,
     fromTableIndex,
     toTableIndex,
-    fromXml: fromTable?.xml ?? null,
-    toXml: toTable?.xml ?? null,
+    fromXml: fromTable?.content ?? null,
+    toXml: toTable?.content ?? null,
     fromRowCount: fromTable?.rowCount ?? 0,
     toRowCount: toTable?.rowCount ?? 0,
     fromCellCount: fromTable?.cellCount ?? 0,
@@ -686,8 +595,8 @@ function makeTableComparison(
 }
 
 function tableAnchors(
-  fromTables: readonly ExtractedTable[],
-  toTables: readonly ExtractedTable[],
+  fromTables: readonly TrackedTable[],
+  toTables: readonly TrackedTable[],
 ): readonly (readonly [number, number])[] {
   const rows = fromTables.length
   const columns = toTables.length
@@ -696,7 +605,7 @@ function tableAnchors(
   for (let i = rows - 1; i >= 0; i -= 1) {
     for (let j = columns - 1; j >= 0; j -= 1) {
       table[i * width + j] =
-        fromTables[i].xml === toTables[j].xml
+        fromTables[i].content === toTables[j].content
           ? 1 + table[(i + 1) * width + j + 1]
           : Math.max(table[(i + 1) * width + j], table[i * width + j + 1])
     }
@@ -706,7 +615,7 @@ function tableAnchors(
   let j = 0
   while (i < rows && j < columns) {
     if (
-      fromTables[i].xml === toTables[j].xml &&
+      fromTables[i].content === toTables[j].content &&
       table[i * width + j] === 1 + table[(i + 1) * width + j + 1]
     ) {
       anchors.push([i, j])
@@ -723,8 +632,8 @@ function tableAnchors(
 
 function compareStoryTables(
   storyPartName: string,
-  fromTables: readonly ExtractedTable[],
-  toTables: readonly ExtractedTable[],
+  fromTables: readonly TrackedTable[],
+  toTables: readonly TrackedTable[],
 ): readonly TableComparison[] {
   if (fromTables.length === 0 && toTables.length === 0) return []
   const anchors = tableAnchors(fromTables, toTables)
@@ -741,7 +650,8 @@ function compareStoryTables(
     while (fromIndex < fromEnd && toIndex < toEnd) {
       const fromTable = fromTables[fromIndex]
       const toTable = toTables[toIndex]
-      const kind = fromTable.xml === toTable.xml ? 'unchanged' : 'modified'
+      const kind =
+        fromTable.content === toTable.content ? 'unchanged' : 'modified'
       comparisons.push(
         makeTableComparison(
           kind,
@@ -804,142 +714,130 @@ function compareStoryTables(
   return comparisons
 }
 
-function primaryChangeKey(change: DocumentChangeWire): string {
-  return change.ooxmlId !== undefined
-    ? `ooxml:${change.storyPartName}:${change.ooxmlId}`
-    : `id:${change.storyPartName}:${change.id}`
+function primaryChangeKey(revision: TrackedRevision): string {
+  return revision.sourceId !== undefined
+    ? `ooxml:${revision.storyId}:${revision.sourceId}`
+    : `id:${revision.storyId}:${revision.id}`
 }
 
 function undecidableCode(
-  undecidable: NonNullable<DocumentChangeWire['undecidable']>,
+  undecidable: TrackedRevisionUndecidable,
 ): 'unsupported_construct' | 'missing_property_snapshot' {
   return undecidable === 'missing-property-snapshot'
     ? 'missing_property_snapshot'
     : 'unsupported_construct'
 }
 
-function canonicalValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalValue)
-  if (value !== null && typeof value === 'object') {
-    const record = value as Record<string, unknown>
-    const sorted: Record<string, unknown> = {}
-    for (const key of Object.keys(record).sort()) {
-      sorted[key] = canonicalValue(record[key])
-    }
-    return sorted
-  }
-  return value
-}
-
-function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalValue(value))
-}
-
 function compareNonStoryParts(
-  fromModel: OoxmlDocument['model'],
-  toModel: OoxmlDocument['model'],
+  fromDocument: TrackedDocument,
+  toDocument: TrackedDocument,
 ): readonly string[] {
   const changed: string[] = []
-  if (canonicalJson(fromModel.styles) !== canonicalJson(toModel.styles)) {
-    changed.push('styles')
+  const seen = new Set<string>()
+  const toByName = new Map(toDocument.parts.map((part) => [part.name, part]))
+  const fromNames = new Set<string>()
+  for (const part of fromDocument.parts) {
+    fromNames.add(part.name)
+    const other = toByName.get(part.name)
+    if (other === undefined || other.signature !== part.signature) {
+      if (!seen.has(part.name)) {
+        seen.add(part.name)
+        changed.push(part.name)
+      }
+    }
   }
-  if (canonicalJson(fromModel.numbering) !== canonicalJson(toModel.numbering)) {
-    changed.push('numbering')
-  }
-  if (
-    canonicalJson(fromModel.relationships) !==
-    canonicalJson(toModel.relationships)
-  ) {
-    changed.push('relationships')
-  }
-  if (canonicalJson(fromModel.comments) !== canonicalJson(toModel.comments)) {
-    changed.push('comments')
-  }
-  if (canonicalJson(fromModel.markings) !== canonicalJson(toModel.markings)) {
-    changed.push('markings')
-  }
-  if (
-    canonicalJson(fromModel.preservedXmlFragments) !==
-    canonicalJson(toModel.preservedXmlFragments)
-  ) {
-    changed.push('preservedXmlFragments')
+  for (const part of toDocument.parts) {
+    if (fromNames.has(part.name) || seen.has(part.name)) continue
+    seen.add(part.name)
+    changed.push(part.name)
   }
   return changed
 }
 
+function defaultElementName(
+  revision: TrackedRevision,
+): TrackedRevisionElementName {
+  if (revision.kind === 'insert') return 'ins'
+  if (revision.kind === 'delete') return 'del'
+  if (revision.kind === 'move') {
+    return revision.direction === 'to' ? 'moveTo' : 'moveFrom'
+  }
+  return revision.scope === 'paragraph' ? 'pPrChange' : 'rPrChange'
+}
+
 function attributedChangeRecord(
-  change: DocumentChangeWire,
+  revision: TrackedRevision,
   introducedInTarget: boolean,
   removedFromTarget: boolean,
 ): AttributedChange {
   return {
-    id: change.id,
-    kind: change.kind,
-    elementName: change.elementName,
-    ...(change.author === undefined ? {} : { author: change.author }),
-    ...(change.date === undefined ? {} : { date: change.date }),
-    ...(change.ooxmlId === undefined ? {} : { ooxmlId: change.ooxmlId }),
-    storyPartName: change.storyPartName,
-    ...(change.paragraphId === undefined
+    id: revision.id,
+    kind: revision.kind,
+    elementName: revision.sourceElement ?? defaultElementName(revision),
+    ...(revision.author === undefined ? {} : { author: revision.author }),
+    ...(revision.date === undefined ? {} : { date: revision.date }),
+    ...(revision.sourceId === undefined ? {} : { ooxmlId: revision.sourceId }),
+    storyPartName: revision.storyId,
+    ...(revision.paragraphId === undefined
       ? {}
-      : { paragraphId: change.paragraphId }),
-    ...(change.runId === undefined ? {} : { runId: change.runId }),
-    text: change.text,
-    ...(change.undecidable === undefined
+      : { paragraphId: revision.paragraphId }),
+    ...(revision.runId === undefined ? {} : { runId: revision.runId }),
+    text: revision.text,
+    ...(revision.undecidable === undefined
       ? {}
-      : { undecidable: change.undecidable }),
+      : { undecidable: revision.undecidable }),
     introducedInTarget,
     ...(removedFromTarget ? { removedFromTarget: true } : {}),
   }
 }
 
 function extractAttributedChanges(
-  fromDoc: OoxmlDocument,
-  toDoc: OoxmlDocument,
-  options: CompareOoxmlDocumentsOptions,
+  fromDocument: TrackedDocument,
+  toDocument: TrackedDocument,
+  options: CompareDocumentsOptions,
   refusals: TrackerRefusal[],
 ): readonly AttributedChange[] {
-  const fromKeys = new Set(fromDoc.model.changes.map(primaryChangeKey))
-  const toKeys = new Set(toDoc.model.changes.map(primaryChangeKey))
+  const fromKeys = new Set(fromDocument.changes.map(primaryChangeKey))
+  const toKeys = new Set(toDocument.changes.map(primaryChangeKey))
   const changes: AttributedChange[] = []
   const recordUndecidable = (
-    change: DocumentChangeWire,
+    revision: TrackedRevision,
     versionId: string | undefined,
   ) => {
-    if (change.undecidable === undefined) return
+    if (revision.undecidable === undefined) return
     const refusal: TrackerRefusal = {
-      code: undecidableCode(change.undecidable),
-      message: `Tracked change ${change.id} in ${change.storyPartName} cannot be resolved (${change.undecidable}).`,
+      code: undecidableCode(revision.undecidable),
+      message: `Tracked change ${revision.id} in ${revision.storyId} cannot be resolved (${revision.undecidable}).`,
       ...(versionId === undefined ? {} : { versionId }),
-      partName: change.storyPartName,
-      ...(change.paragraphId === undefined
+      partName: revision.storyId,
+      ...(revision.paragraphId === undefined
         ? {}
-        : { paragraphId: change.paragraphId }),
+        : { paragraphId: revision.paragraphId }),
     }
     if (options.strict) throw new TrackerRefusalError(refusal)
     refusals.push(refusal)
   }
-  for (const change of toDoc.model.changes) {
-    const introducedInTarget = !fromKeys.has(primaryChangeKey(change))
-    changes.push(attributedChangeRecord(change, introducedInTarget, false))
-    recordUndecidable(change, options.toVersionId)
+  for (const revision of toDocument.changes) {
+    const introducedInTarget = !fromKeys.has(primaryChangeKey(revision))
+    changes.push(attributedChangeRecord(revision, introducedInTarget, false))
+    recordUndecidable(revision, options.toVersionId)
   }
-  for (const change of fromDoc.model.changes) {
-    if (toKeys.has(primaryChangeKey(change))) continue
-    changes.push(attributedChangeRecord(change, false, true))
-    recordUndecidable(change, options.fromVersionId)
+  for (const revision of fromDocument.changes) {
+    if (toKeys.has(primaryChangeKey(revision))) continue
+    changes.push(attributedChangeRecord(revision, false, true))
+    recordUndecidable(revision, options.fromVersionId)
   }
   return changes
 }
 
-export function compareOoxmlDocuments(
-  fromDoc: OoxmlDocument,
-  toDoc: OoxmlDocument,
-  options: CompareOoxmlDocumentsOptions = {},
+export function compareDocuments(
+  fromDocument: TrackedDocument,
+  toDocument: TrackedDocument,
+  options: CompareDocumentsOptions = {},
 ): VersionComparison {
   const paragraphs: ParagraphComparison[] = []
   const tables: TableComparison[] = []
-  for (const pair of storyPairs(fromDoc.model, toDoc.model)) {
+  for (const pair of storyPairs(fromDocument, toDocument)) {
     paragraphs.push(
       ...compareStoryParagraphs(
         pair.partName,
@@ -951,20 +849,20 @@ export function compareOoxmlDocuments(
     tables.push(
       ...compareStoryTables(
         pair.partName,
-        extractStoryTables(pair.from),
-        extractStoryTables(pair.to),
+        pair.from?.tables ?? [],
+        pair.to?.tables ?? [],
       ),
     )
   }
 
   const refusals: TrackerRefusal[] = []
   const attributedChanges = extractAttributedChanges(
-    fromDoc,
-    toDoc,
+    fromDocument,
+    toDocument,
     options,
     refusals,
   )
-  const nonStoryChanges = compareNonStoryParts(fromDoc.model, toDoc.model)
+  const nonStoryChanges = compareNonStoryParts(fromDocument, toDocument)
 
   const paragraphCounts: Record<ComparisonChangeKind, number> = {
     unchanged: 0,
@@ -1035,11 +933,12 @@ export function compareOoxmlDocuments(
 
 async function parseSnapshotDocument(
   snapshot: DocumentVersionSnapshot,
-): Promise<OoxmlDocument> {
+  format: DocumentFormat,
+): Promise<TrackedDocument> {
   try {
-    return await parseDocx(snapshot.bytes)
+    return await format.read(snapshot.bytes)
   } catch (error) {
-    if (error instanceof OoxmlError) {
+    if (error instanceof DocumentFormatError) {
       throw new TrackerRefusalError(
         'invalid_package',
         `Version ${snapshot.meta.versionId} could not be parsed as a document package.`,
@@ -1057,12 +956,13 @@ export async function compareVersionSnapshots(
 ): Promise<VersionComparison> {
   await verifySnapshotIntegrity(fromSnapshot)
   await verifySnapshotIntegrity(toSnapshot)
+  const format = options.format ?? docxFormat
   const byteIdentical = sameBytes(fromSnapshot.bytes, toSnapshot.bytes)
-  const fromDoc = await parseSnapshotDocument(fromSnapshot)
-  const toDoc = byteIdentical
-    ? fromDoc
-    : await parseSnapshotDocument(toSnapshot)
-  return compareOoxmlDocuments(fromDoc, toDoc, {
+  const fromDocument = await parseSnapshotDocument(fromSnapshot, format)
+  const toDocument = byteIdentical
+    ? fromDocument
+    : await parseSnapshotDocument(toSnapshot, format)
+  return compareDocuments(fromDocument, toDocument, {
     ...options,
     ...(byteIdentical ? { byteIdentical: true } : {}),
     fromVersionId: fromSnapshot.meta.versionId,

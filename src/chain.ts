@@ -3,6 +3,8 @@ import type { DocumentVersionMeta, DocumentVersionSnapshot } from '@scribo/core'
 import { TrackerRefusalError } from './errors'
 import type { TrackerRefusal, TrackerRefusalCode } from './schema'
 
+export type { DocumentVersionMeta, DocumentVersionSnapshot }
+
 function issue(
   code: TrackerRefusalCode,
   message: string,

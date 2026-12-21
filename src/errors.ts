@@ -1,6 +1,7 @@
 import { DocumentPersistenceError } from '@scribo/core'
 import { OoxmlError, type OoxmlErrorCode } from '@scribo/ooxml'
 
+import { DocumentFormatError } from './model'
 import {
   trackerRefusalSchema,
   type TrackerRefusal,
@@ -147,6 +148,10 @@ export function toTrackerRefusalError(
     return new TrackerRefusalError(code, error.message, context)
   }
 
+  if (error instanceof DocumentFormatError) {
+    return new TrackerRefusalError('invalid_package', error.message, context)
+  }
+
   if (error instanceof OoxmlError) {
     return new TrackerRefusalError(
       ooxmlRefusalCode(error.code),
@@ -165,6 +170,7 @@ export function asTrackerRefusalError(
   if (
     error instanceof TrackerRefusalError ||
     error instanceof DocumentPersistenceError ||
+    error instanceof DocumentFormatError ||
     error instanceof OoxmlError
   ) {
     return toTrackerRefusalError(error, context)
