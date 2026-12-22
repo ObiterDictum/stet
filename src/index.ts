@@ -17,4 +17,11 @@ export * from './history-file'
 export * from './history-copies'
 export * from './choose-versions'
 export * from './library'
+export { createMemoryFiles, type LibraryFiles } from './library-files'
+export type {
+  ComputerKeys,
+  LibraryEncryption,
+  OpenFilesOptions,
+} from './library-encryption'
+export { createRecoveryCode, isWellFormedRecoveryCode } from './recovery-code'
 export * from './tracker'

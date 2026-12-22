@@ -1,4 +1,4 @@
-# The library, version 1
+# The library, version 2
 
 A library is where documents and their histories live. Every app that works with
 a document uses the same one, so that the document has one history whichever app
@@ -12,9 +12,15 @@ To move a document from one to another, or to somebody else, use a
 ```ts
 import { createHistoryTracker, openLibrary } from 'stet'
 import { docxFormat } from 'stet/docx'
-import { createFolderFiles, defaultLibraryFolder } from 'stet/node'
+import {
+  createFolderFiles,
+  defaultLibraryFolder,
+  findComputerKeys,
+} from 'stet/node'
 
-const library = await openLibrary(createFolderFiles(defaultLibraryFolder()))
+const library = await openLibrary(createFolderFiles(defaultLibraryFolder()), {
+  computerKeys: await findComputerKeys(),
+})
 const tracker = createHistoryTracker(library.store, {
   ...library,
   format: docxFormat,
@@ -59,10 +65,12 @@ library has to pass, whatever it is built on.
 ## On this computer
 
 The folder is `STET_LIBRARY` if that is set, or `.stet` in the user's home. Only
-that user can open it. It is not encrypted.
+that user can open it. It is not encrypted until an app [encrypts
+it](#encryption).
 
 ```
 library.json                    {"format": "stet-library", "formatVersion": 1}
+encryption.json                 only if it is encrypted
 person.json                     {"id": …, "name": …}
 documents/<key>/document.json   {"documentId": …, "title": …, "fileExtension": …}
 documents/<key>/versions/1.json what is recorded about a version
@@ -81,8 +89,79 @@ documents/<key>/draft.json      if it is a separate draft of another
   is what decides which of two apps saved the next version. It is never changed.
 
 To use another kind of storage in the same layout, implement `LibraryFiles`: five
-operations, of which `create` must be atomic.
+operations, of which `create` must be atomic. What it is given is already
+encrypted if the library is.
 
 A folder shared through a syncing service is not safe to use as a library: two
 computers can both add version 5 before either sees the other's. Use a hosted
 library to share one.
+
+## Encryption
+
+```ts
+const recoveryCode = await createRecoveryCode() // 7K2M-…, to be kept by the person
+await library.encrypt({ recoveryCode })
+```
+
+This encrypts what is there and all that is added later. Apps that have the
+library open carry on. If it is stopped halfway, the next app to open the library
+finishes it.
+
+A library has one random key, and several ways to get it:
+
+- **This computer.** `findComputerKeys()` keeps it for the person signed in: in
+  the login keychain on macOS, encrypted by Windows (DPAPI) in
+  `%LOCALAPPDATA%\Stet\keys`, or in the desktop keyring on Linux, which needs
+  `secret-tool`. It gives `null` where there is no such place, as on many servers.
+- **The recovery code**, for when that is lost. `openLibrary` throws
+  `library_locked` if it has no key. Ask for the code and pass it as
+  `recoveryCode`. The computer then keeps the key again if it can.
+
+`encrypt` asks for a recovery code because nobody can open a library that has lost
+all its ways in. Before calling it, have the person type the code back or show in
+some other way that they have kept it. `checkRecoveryCode` tests one later, and
+`replaceRecoveryCode` makes another. The old code still opens older copies of the
+library.
+
+An app that keeps unsaved work of its own can encrypt it with
+`keyFor('its purpose')`.
+
+### What it does and does not protect
+
+It protects a copy of the folder, such as one in a backup or on a stolen disk, and
+shows if a file was altered or moved. It does not protect against a program that
+runs as the same person, or hide how many documents and versions there are, how
+large they are or when they were saved. Somebody who can change the folder could
+put an older copy of a file back. A receipt kept elsewhere shows if history is missing.
+
+Overwritten files may stay on a disk for a while. Full-disk encryption covers
+those, and any documents saved outside the library.
+
+### How files are encrypted
+
+`library.json` then has `"formatVersion": 2`, which older versions of Stet refuse,
+and `isFullyEncrypted`. Only while that is `false` may a file still be unencrypted.
+`encryption.json` has:
+
+| Field       | What it is                                                           |
+| ----------- | -------------------------------------------------------------------- |
+| `libraryId` | What a computer keeps the key under                                  |
+| `check`     | Nothing, encrypted at the place `encryption.json`. Shows a wrong key |
+| `waysIn`    | `{kind, createdAt, key}` for each. Kinds that are not known are kept |
+
+Every other file keeps its place, except that `content/<hash>` is named by the
+HMAC-SHA-256 of the hash. Each holds, in order:
+
+1. `STETENC1`, 8 bytes;
+2. a random nonce, 12 bytes;
+3. the content under AES-256-GCM, with its tag. The additional data is the path in
+   the layout above, with the real content hash.
+
+Keys come from the 32-byte library key by HKDF-SHA-256 with no salt. The `info` is
+`stet library files`, `stet library content names`, `stet key check` or
+`stet app: <purpose>`.
+
+A recovery code is 26 random characters of `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, which
+is 130 bits, and two that check the rest. They come from the first two bytes of its
+SHA-256, each modulo 32. Its 26 characters, by HKDF with `stet recovery code`, give
+the key that encrypts the library key at the place `key of <libraryId>`.

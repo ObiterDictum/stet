@@ -72,6 +72,12 @@ function defaultMessage(code: TrackerRefusalCode): string {
       return 'The document is already in the library.'
     case 'newer_library':
       return 'The library was made by a newer version of Stet.'
+    case 'library_locked':
+      return 'The library is encrypted, and this computer has no key to it.'
+    case 'wrong_recovery_code':
+      return 'That is not the recovery code of this library.'
+    case 'already_encrypted':
+      return 'The library is already encrypted.'
     case 'document_final':
       return 'The document has a final version and cannot accept further changes.'
     case 'milestones_unavailable':

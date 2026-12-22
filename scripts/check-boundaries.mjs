@@ -11,7 +11,10 @@ import path from 'node:path'
 const ALLOWED = new Map([
   ['src/formats/docx/', new Set(['@scribo/ooxml'])],
   ['src/react/', new Set(['react'])],
-  ['src/node/', new Set(['node:fs/promises', 'node:os', 'node:path'])],
+  [
+    'src/node/',
+    new Set(['node:child_process', 'node:fs/promises', 'node:os', 'node:path']),
+  ],
 ])
 const EVERYWHERE = new Set(['fflate', 'zod'])
 const IMPORT = /(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]/g

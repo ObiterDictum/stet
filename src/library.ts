@@ -5,6 +5,12 @@ import type { DraftStore, SeparateDraft } from './drafts'
 import { TrackerRefusalError } from './errors'
 import { sha256Hex } from './hash'
 import type { DocumentHistory } from './history-file'
+import {
+  openLibraryFiles,
+  type LibraryEncryption,
+  type OpenFilesOptions,
+} from './library-encryption'
+import { damaged, encodeRecord, type LibraryFiles } from './library-files'
 import type { MilestoneStore } from './milestones'
 import {
   documentVersionMetaSchema,
@@ -65,41 +71,19 @@ export interface DocumentLibrary {
   currentPerson(): Promise<Person | null>
 }
 
-/** The little a library needs of wherever it is kept. Paths use `/`. */
-export interface LibraryFiles {
-  /** `null` if there is no such file. */
-  read(path: string): Promise<Uint8Array | null>
-  /** The names in a folder. None if there is no such folder. */
-  list(folder: string): Promise<readonly string[]>
-  /**
-   * Adds a file, or returns `false` if there is one already. Of several at
-   * once only one may succeed, and nobody may ever see half of the file.
-   */
-  create(path: string, content: Uint8Array): Promise<boolean>
-  /** Adds or replaces a file. Nobody may ever see half of it. */
-  replace(path: string, content: Uint8Array): Promise<void>
-  /** Removes a folder and all it holds, if it is there. */
-  remove(folder: string): Promise<void>
-}
-
-export type LibraryOptions = {
+export type LibraryOptions = OpenFilesOptions & {
   readonly now?: () => string
   readonly nextVersionId?: () => string
 }
 
-export type OwnLibrary = DocumentLibrary & {
-  /** Says who is using the library, or changes their name. */
-  setPersonName(name: string): Promise<Person>
-}
+export type OwnLibrary = DocumentLibrary &
+  LibraryEncryption & {
+    /** Says who is using the library, or changes their name. */
+    setPersonName(name: string): Promise<Person>
+  }
 
-const LIBRARY_FORMAT = 'stet-library'
-const LIBRARY_VERSION = 1
 const NUMBERED = /^([1-9]\d*)\.json$/
 
-const librarySchema = z.object({
-  format: z.literal(LIBRARY_FORMAT),
-  formatVersion: z.number().int().positive(),
-})
 const documentSchema = z
   .object({
     documentId: z.string().min(1).max(255),
@@ -114,51 +98,12 @@ const personSchema = z
   })
   .strict()
 
-const encode = (value: unknown) =>
-  new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`)
-
-function damaged(path: string): TrackerRefusalError {
-  return new TrackerRefusalError(
-    'integrity_mismatch',
-    `${path} in the library is missing or damaged.`,
-  )
-}
-
-/** Keeps files in memory, for trying things out and for tests. */
-export function createMemoryFiles(): LibraryFiles {
-  const files = new Map<string, Uint8Array>()
-  return {
-    async read(path) {
-      const content = files.get(path)
-      return content ? new Uint8Array(content) : null
-    },
-    async list(folder) {
-      const names = [...files.keys()]
-        .filter((path) => path.startsWith(`${folder}/`))
-        .map((path) => path.slice(folder.length + 1).split('/')[0]!)
-      return [...new Set(names)]
-    },
-    async create(path, content) {
-      if (files.has(path)) return false
-      files.set(path, new Uint8Array(content))
-      return true
-    },
-    async replace(path, content) {
-      files.set(path, new Uint8Array(content))
-    },
-    async remove(folder) {
-      for (const path of files.keys()) {
-        if (path.startsWith(`${folder}/`)) files.delete(path)
-      }
-    },
-  }
-}
-
 /** Opens the library kept in these files, or starts one. */
 export async function openLibrary(
-  files: LibraryFiles,
+  keptFiles: LibraryFiles,
   options: LibraryOptions = {},
 ): Promise<OwnLibrary> {
+  const { files, ...encryption } = await openLibraryFiles(keptFiles, options)
   const now = options.now ?? (() => new Date().toISOString())
   // Not a count: apps and people working apart must not reuse an id.
   const nextVersionId =
@@ -175,15 +120,6 @@ export async function openLibrary(
     } catch {
       throw damaged(path)
     }
-  }
-
-  await files.create(
-    'library.json',
-    encode({ format: LIBRARY_FORMAT, formatVersion: LIBRARY_VERSION }),
-  )
-  const about = await readJson('library.json', librarySchema)
-  if ((about?.formatVersion ?? 0) > LIBRARY_VERSION) {
-    throw new TrackerRefusalError('newer_library')
   }
 
   // Ids come from other people's files too, so none is ever used as a path.
@@ -326,12 +262,12 @@ export async function openLibrary(
         ? {}
         : { restoredFromVersionId: input.restoredFromVersionId }),
     }
-    const record = encode(documentVersionMetaSchema.parse(meta))
+    const record = encodeRecord(documentVersionMetaSchema.parse(meta))
     await keepContent(home, contentHash, bytes)
     if (isNew) {
       await files.create(
         `${home}/document.json`,
-        encode({ documentId, title: '', fileExtension: '' }),
+        encodeRecord({ documentId, title: '', fileExtension: '' }),
       )
     }
     // Whoever adds this file first has saved the next version.
@@ -384,7 +320,7 @@ export async function openLibrary(
       const home = await homeOf(milestone.documentId)
       if (!(await exists(home))) throw notFound(milestone.documentId)
       const folder = `${home}/milestones`
-      const record = encode(milestoneSchema.parse(milestone))
+      const record = encodeRecord(milestoneSchema.parse(milestone))
       let number = (await count(folder)) + 1
       while (!(await files.create(`${folder}/${String(number)}.json`, record)))
         number += 1
@@ -415,7 +351,7 @@ export async function openLibrary(
       if (!(await exists(home))) throw notFound(draft.draftId)
       await files.replace(
         `${home}/draft.json`,
-        encode(separateDraftSchema.parse(draft)),
+        encodeRecord(separateDraftSchema.parse(draft)),
       )
     },
   }
@@ -425,6 +361,7 @@ export async function openLibrary(
   }
 
   return {
+    ...encryption,
     store,
     milestones,
     drafts,
@@ -435,7 +372,7 @@ export async function openLibrary(
         id: `person_${globalThis.crypto.randomUUID()}`,
       }
       const person = personSchema.parse({ id, name })
-      await files.replace('person.json', encode(person))
+      await files.replace('person.json', encodeRecord(person))
       return person
     },
 
@@ -456,7 +393,12 @@ export async function openLibrary(
             documents.push(document)
           } else unreadable.push(home)
         } catch (error) {
-          if (!(error instanceof TrackerRefusalError)) throw error
+          if (
+            !(error instanceof TrackerRefusalError) ||
+            error.code === 'library_locked'
+          ) {
+            throw error
+          }
           unreadable.push(home)
         }
       }
@@ -474,7 +416,9 @@ export async function openLibrary(
       const { documentId, title, fileExtension } = document
       await files.replace(
         `${home}/document.json`,
-        encode(documentSchema.parse({ documentId, title, fileExtension })),
+        encodeRecord(
+          documentSchema.parse({ documentId, title, fileExtension }),
+        ),
       )
     },
 
@@ -500,21 +444,21 @@ export async function openLibrary(
         milestoneSchema.parse(milestone),
       )
       const records = versions.map(({ meta }) =>
-        encode(documentVersionMetaSchema.parse(meta)),
+        encodeRecord(documentVersionMetaSchema.parse(meta)),
       )
 
       await clearUnfinished(home)
-      await files.replace(`${home}/document.json`, encode(about))
+      await files.replace(`${home}/document.json`, encodeRecord(about))
       if (history.draftOf) {
         await files.replace(
           `${home}/draft.json`,
-          encode(separateDraftSchema.parse(history.draftOf)),
+          encodeRecord(separateDraftSchema.parse(history.draftOf)),
         )
       }
       for (const [index, milestone] of marks.entries()) {
         await files.replace(
           `${home}/milestones/${String(index + 1)}.json`,
-          encode(milestone),
+          encodeRecord(milestone),
         )
       }
       // The first version last, as the document is not there until it is.

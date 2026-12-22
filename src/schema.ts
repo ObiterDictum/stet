@@ -194,6 +194,9 @@ export const trackerRefusalCodeSchema = z.enum([
   'versions_left_out',
   'document_exists',
   'newer_library',
+  'library_locked',
+  'wrong_recovery_code',
+  'already_encrypted',
 ])
 export type TrackerRefusalCode = z.infer<typeof trackerRefusalCodeSchema>
 
