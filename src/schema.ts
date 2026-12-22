@@ -110,6 +110,45 @@ export const milestoneSchema = z
   .strict()
 export type Milestone = z.infer<typeof milestoneSchema>
 
+/** What a separate draft was started from, and when it was last combined. */
+export const separateDraftSchema = z
+  .object({
+    draftId: trackerIdSchema,
+    documentId: trackerIdSchema,
+    versionId: trackerIdSchema,
+    authorId: trackerIdSchema,
+    authorName: z.string().min(1).max(1_000),
+    createdAt: z.string().datetime({ offset: true }),
+    combined: z
+      .object({
+        draftVersionId: trackerIdSchema,
+        versionId: trackerIdSchema,
+        createdAt: z.string().datetime({ offset: true }),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+
+/** Stands for versions that a copy of a history does not include. */
+export const leftOutVersionsSchema = z
+  .object({
+    count: z.number().int().positive().max(1_000_000),
+    /** The version before them that is included, or `null` if there is none. */
+    afterVersionId: trackerIdSchema.nullable(),
+    /** The history digest at that version, or `null`. */
+    digestBefore: versionHashSchema.nullable(),
+    /** The history digest at the last of them. */
+    digestAfter: versionHashSchema,
+  })
+  .strict()
+  .refine(
+    ({ afterVersionId, digestBefore }) =>
+      (afterVersionId === null) === (digestBefore === null),
+    { message: 'A version and its digest must be given together.' },
+  )
+export type LeftOutVersions = z.infer<typeof leftOutVersionsSchema>
+
 export const documentVersionMetaSchema = z
   .object({
     versionId: trackerIdSchema,
@@ -123,6 +162,7 @@ export const documentVersionMetaSchema = z
     documentId: trackerIdSchema.optional(),
     versionNumber: z.number().int().positive().optional(),
     restoredFromVersionId: trackerIdSchema.optional(),
+    leftOutBefore: leftOutVersionsSchema.optional(),
   })
   .strict()
 export type DocumentVersionMetaWire = z.infer<typeof documentVersionMetaSchema>
@@ -149,6 +189,9 @@ export const trackerRefusalCodeSchema = z.enum([
   'milestones_unavailable',
   'drafts_unavailable',
   'undecided_changes',
+  'invalid_history_file',
+  'newer_history_file',
+  'versions_left_out',
 ])
 export type TrackerRefusalCode = z.infer<typeof trackerRefusalCodeSchema>
 

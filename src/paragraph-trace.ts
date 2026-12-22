@@ -172,9 +172,9 @@ async function traceVersions(
     const baseline =
       restoredFromVersionId === undefined
         ? versions.at(-1)
-        : versions.find(
+        : (versions.find(
             (version) => version.versionId === restoredFromVersionId,
-          )
+          ) ?? versions.at(-1))
     const stories = new Map<string, readonly Traced[]>()
     for (const story of document.stories) {
       const everything = known.get(story.id) ?? new Map<string, Traced>()

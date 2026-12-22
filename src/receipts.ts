@@ -20,7 +20,8 @@ import type { VersionMeta } from './storage'
  *
  * `entry` is `{ versionId, parentVersionId, contentHash, authorId,
  * authorName, createdAt, reason, restoredFromVersionId?, lineage? }` with
- * absent optional fields omitted. `canonicalJson` sorts object keys
+ * absent optional fields omitted. Where a copy leaves versions out, the digest at
+ * the last of them stands in for `digest_{i-1}`. `canonicalJson` sorts object keys
  * recursively and emits no whitespace.
  */
 export const HISTORY_DIGEST_DOMAIN = 'document-history-v1'
@@ -101,6 +102,33 @@ export async function chainHistoryDigest(
   return sha256Hex(encoder.encode(input))
 }
 
+export type HistoryPosition = {
+  readonly meta: VersionMeta
+  /** Its place in the whole history, from 1, counting versions left out. */
+  readonly position: number
+  readonly digest: string
+}
+
+/** The place and the running digest of every version in the ordered chain. */
+export async function historyPositions(
+  orderedVersions: readonly VersionMeta[],
+): Promise<readonly HistoryPosition[]> {
+  const positions: HistoryPosition[] = []
+  for (const meta of orderedVersions) {
+    const last = positions.at(-1)
+    const gap = meta.leftOutBefore
+    positions.push({
+      meta,
+      position: (last?.position ?? 0) + (gap?.count ?? 0) + 1,
+      digest: await chainHistoryDigest(
+        gap?.digestAfter ?? last?.digest ?? null,
+        historyDigestEntry(meta),
+      ),
+    })
+  }
+  return positions
+}
+
 /**
  * Computes the running history digest at `versionId` over the ordered chain.
  * Returns `null` when `versionId` is not present in the supplied chain.
@@ -113,20 +141,16 @@ export async function computeHistoryDigest(
     (version) => version.versionId === versionId,
   )
   if (index === -1) return null
-  const target = orderedVersions[index]
+  const target = (
+    await historyPositions(orderedVersions.slice(0, index + 1))
+  ).at(-1)
   if (target === undefined) return null
-
-  let digest: string | null = null
-  for (const meta of orderedVersions.slice(0, index + 1)) {
-    digest = await chainHistoryDigest(digest, historyDigestEntry(meta))
-  }
-  if (digest === null) return null
 
   return {
     versionId,
-    versionCount: index + 1,
-    contentHash: target.contentHash,
-    historyDigest: digest,
+    versionCount: target.position,
+    contentHash: target.meta.contentHash,
+    historyDigest: target.digest,
   }
 }
 

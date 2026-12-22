@@ -1,6 +1,6 @@
 {
   "name": "stet",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "description": "Version history for documents: compare, combine and check what changed.",
   "license": "MIT",
   "repository": {
@@ -42,6 +42,7 @@
   },
   "dependencies": {
     "@scribo/ooxml": "https://github.com/ObiterDictum/scribo/releases/download/ooxml-v0.1.0-alpha.1/scribo-ooxml-0.1.0-alpha.1.tgz",
+    "fflate": "^0.8.4",
     "zod": "^4.3.6"
   },
   "peerDependencies": {

@@ -188,12 +188,15 @@ export type BlameOptions = {
   readonly format?: DocumentFormat
 }
 
+/** `leftOut`: this version may only have kept what one left out had written. */
+type StateAttribution = AttributionRecord & { readonly leftOut?: true }
+
 type BaseChangeSource = 'initial_version' | 'version_save' | 'restored_version'
 
 type SentenceState = {
   readonly span: SentenceSpan
   readonly resolved: boolean
-  readonly attribution: AttributionRecord | null
+  readonly attribution: StateAttribution | null
   readonly refusal?: TrackerRefusal
 }
 
@@ -203,7 +206,7 @@ type ParagraphState = {
   readonly paragraph: TrackedParagraph
   readonly text: string
   readonly resolved: boolean
-  readonly attribution: AttributionRecord | null
+  readonly attribution: StateAttribution | null
   readonly refusal?: TrackerRefusal
   readonly sentences: readonly SentenceState[]
 }
@@ -212,6 +215,8 @@ type VersionProcessingContext = {
   readonly meta: VersionMeta
   readonly source: BaseChangeSource
   readonly restoreOf: string | undefined
+  /** Versions this copy lacks may have written what is new here. */
+  readonly leftOut: boolean
   readonly activeChangesByParagraph: ReadonlyMap<
     string,
     readonly TrackedRevision[]
@@ -265,7 +270,8 @@ function attributionForSource(
   meta: VersionMeta,
   source: BaseChangeSource,
   restoreOf: string | undefined,
-): AttributionRecord {
+  leftOut: boolean,
+): StateAttribution {
   return {
     changeSource: source,
     versionId: meta.versionId,
@@ -278,11 +284,12 @@ function attributionForSource(
     createdAt: meta.createdAt,
     reason: meta.reason,
     ...(restoreOf === undefined ? {} : { restoredFromVersionId: restoreOf }),
+    ...(leftOut ? { leftOut } : {}),
   }
 }
 
 type ChangeAttributionResult =
-  | { readonly ok: true; readonly attribution: AttributionRecord }
+  | { readonly ok: true; readonly attribution: StateAttribution }
   | { readonly ok: false; readonly refusal: TrackerRefusal }
 
 function tryAttributionForChange(
@@ -391,7 +398,7 @@ function sentenceAttributionState(
   context: VersionProcessingContext,
   usableChanges: readonly TrackedRevision[],
   span: SentenceSpan,
-  baseAttribution: AttributionRecord,
+  baseAttribution: StateAttribution,
   paragraphId: string,
 ): SentenceState {
   if (context.source === 'restored_version' || usableChanges.length === 0) {
@@ -419,7 +426,7 @@ function paragraphStateFrom(
   paragraph: TrackedParagraph,
   text: string,
   sentences: readonly SentenceState[],
-  attribution: AttributionRecord | null,
+  attribution: StateAttribution | null,
   refusal: TrackerRefusal | undefined,
 ): ParagraphState {
   return {
@@ -453,6 +460,7 @@ function processParagraph(
     context.meta,
     context.source,
     context.restoreOf,
+    context.leftOut,
   )
   const resolveState = (
     state: ParagraphState,
@@ -500,7 +508,7 @@ function processParagraph(
     if (previous.text === text) {
       const activeMatches =
         context.source === 'restored_version' ? [] : usableChanges
-      let paragraphAttribution: AttributionRecord | null =
+      let paragraphAttribution: StateAttribution | null =
         previous.attribution ?? baseAttribution
       let paragraphRefusal: TrackerRefusal | undefined
       if (activeMatches.length > 0) {
@@ -624,7 +632,7 @@ function processParagraph(
     })
     const activeForParagraph =
       context.source === 'restored_version' ? [] : usableChanges
-    let paragraphAttribution: AttributionRecord | null = baseAttribution
+    let paragraphAttribution: StateAttribution | null = baseAttribution
     let paragraphRefusal: TrackerRefusal | undefined
     if (activeForParagraph.length > 0) {
       const attempt = tryAttributionForChange(
@@ -696,7 +704,7 @@ function processParagraph(
   )
   const activeForParagraph =
     context.source === 'restored_version' ? [] : usableChanges
-  let paragraphAttribution: AttributionRecord | null = baseAttribution
+  let paragraphAttribution: StateAttribution | null = baseAttribution
   let paragraphRefusal: TrackerRefusal | undefined
   if (activeForParagraph.length > 0) {
     const attempt = tryAttributionForChange(
@@ -829,12 +837,17 @@ export async function blameVersionChain(
         : versionIndex === 0
           ? 'initial_version'
           : 'version_save'
+    // What was brought back may itself have been left out.
+    const baseline =
+      restoreOf !== undefined && modelsByVersion.has(restoreOf)
+        ? restoreOf
+        : undefined
     const baselineModel =
-      restoreOf === undefined ? previousModel : modelsByVersion.get(restoreOf)
+      baseline === undefined ? previousModel : modelsByVersion.get(baseline)
     const baselineStatesByStory =
-      restoreOf === undefined
+      baseline === undefined
         ? previousStatesByStory
-        : (statesByVersion.get(restoreOf) ?? new Map())
+        : (statesByVersion.get(baseline) ?? new Map())
 
     const previousChangeKeys = new Set(
       (baselineModel?.changes ?? []).map(changeIdentityKey),
@@ -865,6 +878,9 @@ export async function blameVersionChain(
       meta,
       source,
       restoreOf,
+      leftOut:
+        baseline === undefined &&
+        (meta.leftOutBefore !== undefined || restoreOf !== undefined),
       activeChangesByParagraph,
       undecidableByParagraph,
       recordRefusal,
@@ -884,9 +900,30 @@ export async function blameVersionChain(
   }
 
   const paragraphs: ParagraphBlame[] = []
+  const settle = <T extends ParagraphState | SentenceState>(
+    state: T,
+    partName: string,
+    paragraphId: string,
+  ): T => {
+    if (!state.attribution?.leftOut) return state
+    const { versionId } = state.attribution
+    const refusal = recordRefusal(
+      makeRefusal({
+        code: 'versions_left_out',
+        message: `The text may have been written in a version before ${versionId} that this copy does not include.`,
+        versionId,
+        partName,
+        paragraphId,
+      }),
+    )
+    return { ...state, resolved: false, attribution: null, refusal }
+  }
   for (const states of previousStatesByStory.values()) {
-    for (const state of states) {
-      const sentences: SentenceBlame[] = state.sentences.map((sentence) => {
+    for (const found of states) {
+      const { storyPartName, paragraphId } = found
+      const state = settle(found, storyPartName, paragraphId)
+      const sentences: SentenceBlame[] = state.sentences.map((each) => {
+        const sentence = settle(each, storyPartName, paragraphId)
         const attribution = sentence.attribution
         return {
           storyPartName: state.storyPartName,

@@ -286,13 +286,10 @@ export function createHistoryTracker(
   const milestoneStore = options.milestones
   const draftStore = options.drafts
   const now = options.now ?? (() => new Date().toISOString())
-  let milestoneSequence = 0
   const nextMilestoneId =
     options.nextMilestoneId ??
-    (() => {
-      milestoneSequence += 1
-      return `ms_${milestoneSequence}`
-    })
+    // A count would start again, and repeat itself, each time a host restarts.
+    (() => `ms_${globalThis.crypto.randomUUID()}`)
 
   async function loadVerifiedSnapshotForMeta(
     documentId: string,

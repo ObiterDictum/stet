@@ -12,7 +12,7 @@ const ALLOWED = new Map([
   ['src/formats/docx/', new Set(['@scribo/ooxml'])],
   ['src/react/', new Set(['react'])],
 ])
-const EVERYWHERE = new Set(['zod'])
+const EVERYWHERE = new Set(['fflate', 'zod'])
 const IMPORT = /(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]/g
 
 const violations = []

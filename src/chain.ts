@@ -35,6 +35,13 @@ export async function verifySnapshotIntegrity(
   }
 }
 
+/** The version before this one, of those that this copy includes. */
+function previousVersionId(version: VersionMeta): string | null {
+  return version.leftOutBefore
+    ? version.leftOutBefore.afterVersionId
+    : version.parentVersionId
+}
+
 export type VersionChainReport = {
   readonly isValid: boolean
   readonly rootVersionId: string | null
@@ -103,23 +110,37 @@ export function verifyVersionChain(
       }
     }
 
-    if (version.parentVersionId === null) {
-      roots.push(version)
-      continue
-    }
-    if (!byId.has(version.parentVersionId)) {
+    if (
+      version.leftOutBefore &&
+      (version.parentVersionId === null || byId.has(version.parentVersionId))
+    ) {
       issues.push(
         issue(
           'invalid_lineage',
-          `Version ${version.versionId} names missing parent version ${version.parentVersionId}.`,
+          `Version ${version.versionId} is said to follow versions that were left out, but its parent is ${version.parentVersionId ?? 'nothing'}.`,
+          version.versionId,
+        ),
+      )
+    }
+
+    const previousId = previousVersionId(version)
+    if (previousId === null) {
+      roots.push(version)
+      continue
+    }
+    if (!byId.has(previousId)) {
+      issues.push(
+        issue(
+          'invalid_lineage',
+          `Version ${version.versionId} names missing parent version ${previousId}.`,
           version.versionId,
         ),
       )
       continue
     }
-    const siblings = children.get(version.parentVersionId)
+    const siblings = children.get(previousId)
     if (siblings) siblings.push(version)
-    else children.set(version.parentVersionId, [version])
+    else children.set(previousId, [version])
   }
 
   if (roots.length === 0) {
@@ -183,7 +204,7 @@ export function verifyVersionChain(
       }
       indexById.set(current.versionId, path.length)
       path.push(current)
-      const parentId: string | null = current.parentVersionId
+      const parentId: string | null = previousVersionId(current)
       current = parentId === null ? undefined : byId.get(parentId)
     }
     for (const version of path) done.add(version.versionId)
@@ -223,6 +244,11 @@ export function verifyVersionChain(
     const restoredFromVersionId = version.restoredFromVersionId
     if (restoredFromVersionId === undefined) continue
     if (!byId.has(restoredFromVersionId)) {
+      const before = ordered.slice(
+        0,
+        orderedIndexById.get(version.versionId)! + 1,
+      )
+      if (before.some(({ leftOutBefore }) => leftOutBefore)) continue
       issues.push(
         issue(
           'invalid_lineage',
