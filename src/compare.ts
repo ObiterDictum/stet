@@ -1,10 +1,12 @@
 import {
   alignIdentical,
   alignParagraphs,
+  movedParagraphs,
   type AlignedBy,
   type AlignedPair,
 } from './alignment'
 import { verifySnapshotIntegrity } from './chain'
+import { clauseNumber } from './clause-number'
 import { TrackerRefusalError } from './errors'
 import { docxFormat } from './formats/docx/format'
 import {
@@ -45,6 +47,13 @@ export type ParagraphComparison = {
   readonly toText: string
   readonly fromStyleId?: string
   readonly toStyleId?: string
+  /** Its clause number, automatic or typed, in each version. */
+  readonly fromNumber?: string
+  readonly toNumber?: string
+  /** Out of its earlier order. Its wording may be the same, or not. */
+  readonly moved?: true
+  /** Same clause, other number. Nobody need have edited it. */
+  readonly renumbered?: true
   readonly formatChanged: boolean
   readonly deltas: readonly TextDeltaSegment[]
   readonly alignment: ParagraphAlignment
@@ -86,6 +95,9 @@ export type VersionComparisonSummary = {
   readonly removed: number
   readonly modified: number
   readonly reformatted: number
+  /** These are also counted above, by what happened to their wording. */
+  readonly moved: number
+  readonly renumbered: number
   readonly tables: {
     readonly total: number
     readonly unchanged: number
@@ -259,6 +271,23 @@ function diffTokens(fromText: string, toText: string): TextDeltaSegment[] {
   return coalesceDeltas(parts)
 }
 
+function numbers(
+  from: TrackedParagraph | undefined,
+  to: TrackedParagraph | undefined,
+) {
+  const fromNumber = from && clauseNumber(from).number
+  const toNumber = to && clauseNumber(to).number
+  const renumbered =
+    fromNumber !== undefined &&
+    toNumber !== undefined &&
+    fromNumber !== toNumber
+  return {
+    ...(fromNumber === undefined ? {} : { fromNumber }),
+    ...(toNumber === undefined ? {} : { toNumber }),
+    ...(renumbered ? { renumbered: true as const } : {}),
+  }
+}
+
 function makeRemovedParagraph(
   storyPartName: string,
   paragraph: TrackedParagraph,
@@ -278,6 +307,7 @@ function makeRemovedParagraph(
     fromText: text,
     toText: '',
     ...(paragraph.style === undefined ? {} : { fromStyleId: paragraph.style }),
+    ...numbers(paragraph, undefined),
     formatChanged: false,
     deltas: text.length === 0 ? [] : [{ kind: 'removed', text }],
     alignment: 'none',
@@ -303,6 +333,7 @@ function makeAddedParagraph(
     fromText: '',
     toText: text,
     ...(paragraph.style === undefined ? {} : { toStyleId: paragraph.style }),
+    ...numbers(undefined, paragraph),
     formatChanged: false,
     deltas: text.length === 0 ? [] : [{ kind: 'added', text }],
     alignment: 'none',
@@ -316,6 +347,7 @@ function makeMatchedParagraph(
   alignment: AlignedBy,
   fromParagraphId: string,
   toParagraphId: string,
+  moved: boolean,
 ): ParagraphComparison {
   const fromText = paragraphText(fromParagraph)
   const toText = paragraphText(toParagraph)
@@ -351,6 +383,8 @@ function makeMatchedParagraph(
     ...(toParagraph.style === undefined
       ? {}
       : { toStyleId: toParagraph.style }),
+    ...numbers(fromParagraph, toParagraph),
+    ...(moved ? { moved: true as const } : {}),
     formatChanged,
     deltas,
     alignment,
@@ -363,9 +397,12 @@ function compareStoryParagraphs(
   toParagraphs: readonly TrackedParagraph[],
   byteIdentical = false,
 ): readonly ParagraphComparison[] {
-  const { matches, matchedFrom, matchedTo } = (
-    byteIdentical ? alignIdentical : alignParagraphs
-  )(fromParagraphs, toParagraphs)
+  const alignment = (byteIdentical ? alignIdentical : alignParagraphs)(
+    fromParagraphs,
+    toParagraphs,
+  )
+  const { matches, matchedFrom, matchedTo } = alignment
+  const movedTo = movedParagraphs(alignment, toParagraphs)
   const matchByTo = new Map<number, AlignedPair>()
   for (const match of matches) matchByTo.set(match.toIndex, match)
 
@@ -388,7 +425,9 @@ function compareStoryParagraphs(
   for (let toIndex = 0; toIndex < toParagraphs.length; toIndex += 1) {
     const match = matchByTo.get(toIndex)
     if (match) {
+      // What was removed is listed where it was among those that stayed.
       while (
+        !movedTo.has(toIndex) &&
         removedCursor < removed.length &&
         removed[removedCursor].fromIndex < match.fromIndex
       ) {
@@ -403,6 +442,7 @@ function compareStoryParagraphs(
           match.alignment,
           trackedParagraphId(fromParagraphs[match.fromIndex], match.fromIndex),
           trackedParagraphId(toParagraphs[toIndex], toIndex),
+          movedTo.has(toIndex),
         ),
       )
     } else if (!matchedTo.has(toIndex)) {
@@ -738,6 +778,8 @@ export function compareDocuments(
     removed: paragraphCounts.removed,
     modified: paragraphCounts.modified,
     reformatted: paragraphCounts.reformatted,
+    moved: paragraphs.filter(({ moved }) => moved).length,
+    renumbered: paragraphs.filter(({ renumbered }) => renumbered).length,
     tables: tableCounts,
     trackedChanges: attributedChanges.length,
     refusals: refusals.length,
@@ -748,6 +790,8 @@ export function compareDocuments(
     summary.removed === 0 &&
     summary.modified === 0 &&
     summary.reformatted === 0 &&
+    summary.moved === 0 &&
+    summary.renumbered === 0 &&
     tableCounts.added === 0 &&
     tableCounts.removed === 0 &&
     tableCounts.modified === 0 &&

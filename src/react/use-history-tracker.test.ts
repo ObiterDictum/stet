@@ -104,6 +104,8 @@ function comparisonOf(
       removed: 0,
       modified: 0,
       reformatted: 0,
+      moved: 0,
+      renumbered: 0,
       tables: {
         total: 0,
         unchanged: 0,

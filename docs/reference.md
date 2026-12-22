@@ -555,7 +555,7 @@ after. Comparison never mutates snapshots or persistence.
   `removed`, `modified`, `reformatted`), table counts (`total`, `unchanged`,
   `added`, `removed`, `modified`), `trackedChanges`, and `refusals`;
 - `equal` — true only when there are no paragraph or table added/removed/
-  modified/reformatted changes, no refusals, no changed non-story sections, and
+  modified/reformatted/moved/renumbered changes, no refusals, no changed non-story sections, and
   no tracked changes introduced in the target or removed from it.
 
 ### Paragraphs, tables, and tracked changes
@@ -587,6 +587,22 @@ after. Comparison never mutates snapshots or persistence.
   candidate matches are left unmatched rather than guessed. Similarity-paired
   paragraphs use `alignment: 'similarity'`; changed text is `modified` with
   the same word deltas, and formatting rules are unchanged.
+- What is still unmatched is compared across anchors, to find paragraphs that
+  were moved and reworded at once. This takes at least six words, similarity of
+  at least `0.7`, and no other candidate within `0.1` on either side.
+- `moved: true` marks a matched paragraph that is out of its earlier order,
+  whatever its `kind`: one that was only moved is `unchanged` and `moved`. As
+  few paragraphs are marked as explain the new order; where two changed places,
+  the one that kept its `sourceParaId` is taken to have stayed. Blank paragraphs
+  are never marked.
+- `fromNumber` and `toNumber` are the clause number in each version: the
+  automatic number, as the editor shows it, or one typed at the start with
+  closing punctuation or a tab (`4.`, `(a)`). Bullets are left out.
+  `renumbered: true` marks a matched paragraph where the two differ. An
+  automatic number is not wording, so a clause that only has a new number is
+  `unchanged` and `renumbered`; a typed one is wording, so it is `modified`.
+- `summary.moved` and `summary.renumbered` count these. They are also in the
+  counts by `kind`. Two versions are not `equal` if either is above zero.
 - Formatting changes compare paragraph style, paragraph preserved XML, and run
   style, hyperlink, and preserved XML signatures. A node with only formatting
   changes is `reformatted`; a node with text and formatting changes is
@@ -746,8 +762,8 @@ paragraph, `removed` with the version that removed it, `not_yet_added`, or
 by a restore or otherwise, is the same one if its id or its exact text shows it.
 
 Matching follows the rules in section 6. Limits: a paragraph that is both moved
-and reworded in one version is `uncertain` or treated as new, and a paragraph
-is not followed from one part of the document to another, such as from the body
+and heavily reworded in one version is `uncertain` or treated as new, and a
+paragraph is not followed from one part of the document to another, such as from the body
 to a footnote, or into a header that was given another part name.
 
 ## 8. Version Anchors and Evidence Links

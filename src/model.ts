@@ -10,6 +10,8 @@ export type TrackedParagraph = {
   /** Format-provided identity carried across versions for alignment. */
   readonly sourceId?: string
   readonly text: string
+  /** Its automatic number as shown, such as "4.2" or "(a)". Not in `text`. */
+  readonly label?: string
   readonly style?: string
   /** Opaque formatting signature: equal signatures mean equal formatting. */
   readonly formatSignature: string
