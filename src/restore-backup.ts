@@ -9,6 +9,7 @@ import {
 } from './backup'
 import { TrackerRefusalError } from './errors'
 import { collectHistory } from './history-file'
+import { identityOf } from './identity'
 import { openLibrary, type OwnLibrary } from './library'
 
 export type FoundBackup = {
@@ -92,10 +93,7 @@ export async function restoreBackup(input: {
     { recoveryCode },
   )
   if (!(await to.isEncrypted())) await to.encrypt({ recoveryCode })
-  const person = await view.currentPerson().catch(() => null)
-  if (person && !(await to.currentPerson())) {
-    await to.setPersonName(person.name)
-  }
+  await identityOf(to).takeOver(identityOf(view))
 
   const restored: string[] = []
   const alreadyThere: string[] = []
@@ -110,9 +108,11 @@ export async function restoreBackup(input: {
     }
     const history = await collectHistory(one, document).catch(() => null)
     if (!history) continue
-    await to.addHistory(history)
+    const sent = await one.sent.listSent(document.documentId).catch(() => null)
+    await to.addHistory(history, { sent: sent ?? [] })
     restored.push(document.title)
-    if (history.versions.length < count) incomplete.push(document.title)
+    if (!sent || history.versions.length < count)
+      incomplete.push(document.title)
   }
   const expected = Math.max(marker.documents, copies.length)
   const missing = Math.max(0, expected - restored.length - alreadyThere.length)

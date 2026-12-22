@@ -109,22 +109,29 @@ export type HistoryPosition = {
   readonly digest: string
 }
 
+/** The place and the running digest of the version after `last`. */
+export async function nextHistoryPosition(
+  last: HistoryPosition | undefined,
+  meta: VersionMeta,
+): Promise<HistoryPosition> {
+  const gap = meta.leftOutBefore
+  return {
+    meta,
+    position: (last?.position ?? 0) + (gap?.count ?? 0) + 1,
+    digest: await chainHistoryDigest(
+      gap?.digestAfter ?? last?.digest ?? null,
+      historyDigestEntry(meta),
+    ),
+  }
+}
+
 /** The place and the running digest of every version in the ordered chain. */
 export async function historyPositions(
   orderedVersions: readonly VersionMeta[],
 ): Promise<readonly HistoryPosition[]> {
   const positions: HistoryPosition[] = []
   for (const meta of orderedVersions) {
-    const last = positions.at(-1)
-    const gap = meta.leftOutBefore
-    positions.push({
-      meta,
-      position: (last?.position ?? 0) + (gap?.count ?? 0) + 1,
-      digest: await chainHistoryDigest(
-        gap?.digestAfter ?? last?.digest ?? null,
-        historyDigestEntry(meta),
-      ),
-    })
+    positions.push(await nextHistoryPosition(positions.at(-1), meta))
   }
   return positions
 }

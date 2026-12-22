@@ -6,6 +6,7 @@ import { join } from 'node:path'
 
 import { saved, trackerOf } from '../test/library-rules'
 import {
+  collectHistory,
   createMemoryFiles,
   createRecoveryCode,
   findBackups,
@@ -15,6 +16,7 @@ import {
   type ComputerKeys,
   type LibraryFiles,
   type OwnLibrary,
+  type SentRecord,
 } from './index'
 import { createBackupPlaces, createFolderFiles } from './node'
 
@@ -157,6 +159,104 @@ describe('a backup', () => {
     const again = await restore(made, other)
     expect(again.result.restored).toEqual([])
     expect(again.result.alreadyThere).toHaveLength(3)
+  })
+
+  it('brings back who you are, whom you know and what you sent', async () => {
+    const made = await setUp()
+    const { library, folder } = made
+    const { id } = (await library.currentPerson())!
+    const own = async (documentId: string) =>
+      library.store.saveVersion({
+        documentId,
+        baseVersionId: null,
+        bytes: text('Mine'),
+        reason: null,
+      })
+    const { versionId, confirmation } = await own('mine')
+    const other = await openLibrary(createMemoryFiles(), {
+      computerKeys: createMemoryKeys(),
+    })
+    await other.encrypt({ recoveryCode: await createRecoveryCode() })
+    await other.setPersonName('Secret Jones')
+    const theirs = await other.store.saveVersion({
+      documentId: 'theirs',
+      baseVersionId: null,
+      bytes: text('Theirs'),
+      reason: null,
+    })
+    await library.addHistory(
+      await collectHistory(other, about('theirs', 'Theirs')),
+    )
+    const record: SentRecord = {
+      id: 'sent-1',
+      documentId: 'mine',
+      versionId,
+      included: 'document',
+      versionIds: [versionId],
+      recipients: ['Secret client'],
+      note: null,
+      sentAt: '2026-12-22T10:00:00.000Z',
+      authorId: id,
+      authorName: 'A. Smith',
+      fileName: 'Secret.md',
+      fileHash: 'a'.repeat(64),
+      fileId: null,
+    }
+    await library.sent.addSent(record)
+    await library.backup.setUp({ folder })
+    for (const name of await readdir(folder, { recursive: true })) {
+      const path = join(folder, name)
+      if (!(await stat(path)).isFile()) continue
+      expect(await readFile(path, 'latin1')).not.toMatch(/Secret|privateKey/)
+    }
+
+    // Deleted and brought back.
+    await library.removeDocument('mine')
+    await library.backup.run()
+    const [gone] = await library.backup.listDeleted()
+    await library.backup.restoreDeleted(gone!.key)
+    expect(await library.sent.listSent('mine')).toEqual([record])
+
+    // On a new computer.
+    const { library: fresh } = await restore(made)
+    expect((await fresh.currentPerson())?.id).toBe(id)
+    expect(await fresh.sent.listSent('mine')).toEqual([record])
+    const people = async (from: OwnLibrary) =>
+      Object.fromEntries(
+        (await from.listPeople()).map(({ key, isYou }) => [key, isYou]),
+      )
+    const key = confirmation!.key
+    expect(await people(fresh)).toEqual({
+      [key]: true,
+      [theirs.confirmation!.key]: false,
+    })
+    await fresh.store.saveVersion({
+      documentId: 'mine',
+      baseVersionId: versionId,
+      bytes: text('More'),
+      reason: null,
+    })
+    expect((await fresh.store.loadVersion('mine')).meta.confirmation!.key).toBe(
+      key,
+    )
+
+    // On one that was used before, which has a key of its own by now.
+    const used = await openLibrary(createMemoryFiles(), {
+      computerKeys: createMemoryKeys(),
+    })
+    await used.encrypt({ recoveryCode: await createRecoveryCode() })
+    const before = await used.store.saveVersion({
+      documentId: 'before',
+      baseVersionId: null,
+      bytes: text('Before'),
+      reason: null,
+    })
+    await restore(made, used)
+    expect(await people(used)).toEqual({
+      [before.confirmation!.key]: true,
+      [key]: true,
+      [theirs.confirmation!.key]: false,
+    })
   })
 
   it('holds nothing that can be read', async () => {

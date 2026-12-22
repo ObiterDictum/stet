@@ -6,6 +6,7 @@ import { join } from 'node:path'
 
 import { describeLibrary, saved, trackerOf } from '../test/library-rules'
 import {
+  collectHistory,
   createMemoryFiles,
   createRecoveryCode,
   isWellFormedRecoveryCode,
@@ -79,6 +80,42 @@ async function filled(files: LibraryFiles, computerKeys: ComputerKeys | null) {
     draftId: 'draft',
     reason: 'Secret reason',
   })
+  const { meta } = await library.store.loadVersion('lease')
+  await library.sent.addSent({
+    id: 'sent-1',
+    documentId: 'lease',
+    versionId: meta.versionId,
+    included: 'document',
+    versionIds: [meta.versionId],
+    recipients: ['Secret client'],
+    note: null,
+    sentAt: '2026-12-22T10:00:00.000Z',
+    authorId: 'local-user',
+    authorName: 'Secret Person',
+    fileName: 'Secret.md',
+    fileHash: 'a'.repeat(64),
+    fileId: null,
+  })
+  // Someone else's, so that their key is known here.
+  const other = await openLibrary(createMemoryFiles(), {
+    computerKeys: createMemoryKeys(),
+  })
+  await other.encrypt({ recoveryCode: await createRecoveryCode() })
+  await other.setPersonName('Secret Other')
+  await other.store.saveVersion({
+    documentId: 'theirs',
+    baseVersionId: null,
+    bytes: new TextEncoder().encode('Secret theirs'),
+    reason: null,
+  })
+  await library.addHistory(
+    await collectHistory(other, {
+      documentId: 'theirs',
+      title: 'Secret theirs',
+      fileExtension: 'md',
+    }),
+  )
+  await library.removeDocument('theirs')
   return library
 }
 
@@ -90,6 +127,8 @@ describe('encrypting a library', () => {
     const library = await filled(files, computerKeys)
     const before = await everythingIn(folder)
     expect(before).toContain('Secret')
+    expect(before).toContain('Secret client')
+    expect(before).toContain('Secret Other')
     const { contentHash } = (await library.store.loadVersion('lease')).meta
     expect(before).toContain(contentHash)
     // Left by a program that was stopped while it was writing.

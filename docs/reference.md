@@ -1046,7 +1046,9 @@ fileExtension })` gathers a `DocumentHistory` from a host's stores.
 - `writeHistoryFile(history, { maxBytes? })` returns the file's bytes. The same
   history always gives the same bytes. A history that does not check out is
   refused.
-- `readHistoryFile(bytes, { maxBytes? })` checks the whole file and returns the
+- `protectHistoryFile(file, password)` encrypts a history file. The password has to
+  have 10 characters or more. `createFilePassword()` makes a good one.
+- `readHistoryFile(bytes, { maxBytes?, password? })` checks the whole file and returns the
   `DocumentHistory`, or throws a `TrackerRefusalError`. It does not open the
   versions themselves: a version that is not a readable document is refused by
   the tracker when it is used.
@@ -1054,6 +1056,10 @@ fileExtension })` gathers a `DocumentHistory` from a host's stores.
   `milestones` and `drafts` holding that history, for `createHistoryTracker`.
   New versions get random ids, so that two people carrying on from the same
   file cannot give different versions the same id.
+- `checkConfirmations({ documentId, versions, milestones? })` checks who confirmed
+  each version, by its id, and each milestone. The state is `confirmed` with a `key`,
+  `none`, or `unknown` if the method is not known. It throws `confirmation_mismatch`
+  if one does not fit. Reading, writing and adding a history all check this too.
 - `compareHistoryCopies(first, second)` says how a second copy of the same
   document's history stands to the first: `same`, `ahead`, `behind`, `diverged`,
   `unrelated`, or `unclear` where too much was left out to tell, with the last version they share and any milestones only the
@@ -1133,6 +1139,11 @@ optional message and context.
 - `already_encrypted` — a library was to be encrypted twice.
 - `not_encrypted` — a library was to be backed up before it was encrypted.
 - `backup_unavailable` — a backup cannot be reached or written to.
+- `confirmation_mismatch` — something changed after it was confirmed.
+- `password_needed` — a history file is protected and no password was given.
+- `wrong_password` — the password is wrong, or the protected file is damaged. The two
+  cannot be told apart.
+- `password_too_short` — a file was to be protected by a password that is too short.
 - `versions_left_out` — text cannot be attributed, because it may come from a
   version that this copy of the history does not include.
 

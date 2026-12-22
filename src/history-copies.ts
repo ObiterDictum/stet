@@ -1,5 +1,6 @@
 import { canonicalJson } from './canonical-json'
 import { assertValidVersionChain } from './chain'
+import { withoutConfirmation } from './confirmations'
 import type { DocumentHistory } from './history-file'
 import { historyPositions } from './receipts'
 import type { Milestone } from './schema'
@@ -18,6 +19,9 @@ export type HistoryCopyComparison = {
   /** Milestones only the second copy has, on whichever version. */
   readonly newMilestones: readonly Milestone[]
 }
+
+const identify = (milestone: Milestone) =>
+  canonicalJson(withoutConfirmation(milestone))
 
 type Copy = Pick<DocumentHistory, 'documentId' | 'milestones'> & {
   readonly versions: readonly Pick<
@@ -88,7 +92,7 @@ export async function compareHistoryCopies(
 
   const ahead = Math.max(...after.keys()) > shared
   const behind = Math.max(...before.keys()) > shared
-  const known = new Set(first.milestones.map(canonicalJson))
+  const known = new Set(first.milestones.map(identify))
   return {
     relation: disagree
       ? 'diverged'
@@ -101,7 +105,7 @@ export async function compareHistoryCopies(
             : 'same',
     commonVersionId,
     newMilestones: second.milestones.filter(
-      (milestone) => !known.has(canonicalJson(milestone)),
+      (milestone) => !known.has(identify(milestone)),
     ),
   }
 }

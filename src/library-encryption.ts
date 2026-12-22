@@ -55,6 +55,8 @@ const ENCRYPTION = 'encryption.json'
 const FORMAT = 'stet-library'
 const PLAIN_VERSION = 1
 const ENCRYPTED_VERSION = 2
+/** Holds confirmations or records of sending, which 2 has no place for. */
+const CONFIRMED_VERSION = 3
 const CODE = 'recovery-code'
 const CONTENT = /^(.*\/content\/)([^/]+)$/
 
@@ -148,6 +150,8 @@ export async function openLibraryFiles(
   readonly files: LibraryFiles
   readonly encryption: LibraryEncryption
   getKey(): Promise<Uint8Array | null>
+  /** Has an older Stet say that it is too old, not that files are damaged. */
+  requireNewer(): Promise<void>
 }> {
   const computerKeys = options.computerKeys ?? null
   let lock: Lock | null = null
@@ -278,7 +282,10 @@ export async function openLibraryFiles(
       LIBRARY,
       encodeRecord({
         format: FORMAT,
-        formatVersion: ENCRYPTED_VERSION,
+        formatVersion: Math.max(
+          (await readAbout())?.formatVersion ?? 0,
+          ENCRYPTED_VERSION,
+        ),
         isFullyEncrypted: isDone,
       }),
     )
@@ -288,6 +295,9 @@ export async function openLibraryFiles(
   async function convertAll(found: Lock) {
     await recordProgress(false)
     await convert('person.json', found)
+    for (const name of await kept.list('people')) {
+      await convert(`people/${name}`, found)
+    }
     for (const document of await kept.list('documents')) {
       const home = `documents/${document}`
       const isThere = async () =>
@@ -333,12 +343,16 @@ export async function openLibraryFiles(
     encodeRecord({ format: FORMAT, formatVersion: PLAIN_VERSION }),
   )
   const about = await readAbout()
-  if ((about?.formatVersion ?? 0) > ENCRYPTED_VERSION) {
+  if ((about?.formatVersion ?? 0) > CONFIRMED_VERSION) {
     throw new TrackerRefusalError('newer_library')
   }
   const found = await findLock()
   // Without its keys an encrypted library must not pass for an empty one.
-  if (!found && about?.formatVersion === ENCRYPTED_VERSION) {
+  if (
+    !found &&
+    (about?.formatVersion === ENCRYPTED_VERSION ||
+      about?.isFullyEncrypted !== undefined)
+  ) {
     throw damaged(ENCRYPTION)
   }
   if (found && !about?.isFullyEncrypted) await convertAll(found)
@@ -409,5 +423,13 @@ export async function openLibraryFiles(
     files,
     encryption,
     getKey: async () => (await findLock())?.key ?? null,
+    async requireNewer() {
+      const current = await readAbout()
+      if (!current || current.formatVersion >= CONFIRMED_VERSION) return
+      await kept.replace(
+        LIBRARY,
+        encodeRecord({ ...current, formatVersion: CONFIRMED_VERSION }),
+      )
+    },
   }
 }

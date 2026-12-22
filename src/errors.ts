@@ -82,6 +82,14 @@ function defaultMessage(code: TrackerRefusalCode): string {
       return 'The library has to be encrypted first.'
     case 'backup_unavailable':
       return 'The backup is not there. Its drive may not be connected.'
+    case 'confirmation_mismatch':
+      return 'Something was changed after it was confirmed.'
+    case 'password_needed':
+      return 'The file needs a password.'
+    case 'wrong_password':
+      return 'That is not the password, or the file is damaged.'
+    case 'password_too_short':
+      return 'The password is too short.'
     case 'document_final':
       return 'The document has a final version and cannot accept further changes.'
     case 'milestones_unavailable':

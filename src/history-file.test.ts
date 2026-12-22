@@ -297,7 +297,7 @@ describe('history files', () => {
     it('a file from a later version of the format', async () => {
       await refused(
         edited(await file(), (_, record) => {
-          record.formatVersion = 2
+          record.formatVersion = 3
           record.somethingNew = true
         }),
         'newer_history_file',

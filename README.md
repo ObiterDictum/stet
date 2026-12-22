@@ -21,6 +21,9 @@ The name is the proofreader's mark for "let it stand".
 - **History files.** A document and its whole history in one file to send to
   someone, or only the versions you choose. Each one inside is an ordinary file
   that opens without Stet.
+- **Confirmations.** An encrypted library signs each version you save. A signed
+  version cannot be changed without it showing, and two with the same key came from
+  the same person. Whether the name is right is for others to vouch for.
 - **Receipts.** A short record of the history so far. Kept somewhere else, it
   shows later whether that history was rewritten.
 
