@@ -71,6 +71,9 @@ it](#encryption).
 ```
 library.json                    {"format": "stet-library", "formatVersion": 1}
 encryption.json                 only if it is encrypted
+backup-settings.json            {"folder": …, "name": …} if it is backed up
+backup-done.json                {"name": …, "completedAt": …}
+deleted/<copy>.json             {"deletedAt": …}, see [Backups](#backups)
 person.json                     {"id": …, "name": …}
 documents/<key>/document.json   {"documentId": …, "title": …, "fileExtension": …}
 documents/<key>/versions/1.json what is recorded about a version
@@ -165,3 +168,52 @@ A recovery code is 26 random characters of `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, w
 is 130 bits, and two that check the rest. They come from the first two bytes of its
 SHA-256, each modulo 32. Its 26 characters, by HKDF with `stet recovery code`, give
 the key that encrypts the library key at the place `key of <libraryId>`.
+
+## Backups
+
+```ts
+const library = await openLibrary(createFolderFiles(folder), {
+  computerKeys: await findComputerKeys(),
+  backupPlaces: createBackupPlaces(folder),
+})
+await library.backup.setUp({ folder: '/media/someone/USB stick' })
+await library.backup.run() // after each save
+await library.backup.run({ everything: true }) // when the app starts, then hourly
+```
+
+Only an encrypted library can be backed up, and files are copied as they are kept,
+so nothing readable leaves the library. Unlike the library itself, a backup can be
+in a synced folder: one library writes to it, and each new backup has a folder of
+its own.
+
+`run` does nothing until a backup is set up. It fails with `backup_unavailable` if
+the drive is not connected, and never starts the backup again somewhere else. The
+next run catches up. `status().completedAt` says when everything was last backed
+up, for an app to warn with.
+
+A deleted document stays in the backup for 30 days. `listDeleted`,
+`restoreDeleted` and `deleteForGood` work with those. One that goes missing from the
+library without being deleted is kept until someone deletes it for good. A syncing
+service may keep files that were deleted for longer.
+
+To restore, pass one of `findBackups(places, folder)` to `restoreBackup` with the
+recovery code. It adds each document to a library through `addHistory`, which checks
+it, and leaves alone those that are there already. It encrypts the library with the
+same code first if it is not encrypted. The result says what was incomplete or
+missing, as a synced folder may not have arrived in full. It can then be done again.
+
+### How it is laid out
+
+```
+Stet backup <8 hex digits>/
+  backup.json                   {"format": "stet-backup", "formatVersion": 1, …}
+  library.json, encryption.json, person.json
+  documents/<copy>/…            as in the library
+  documents/<copy>/backup.json  {"updatedAt": …, "versions": …, "milestones": …}
+  deleted/<copy>.json
+```
+
+`<copy>` is the document's `<key>`, a dot, and the first 16 hex digits of the
+SHA-256 of its encrypted `versions/1.json`. That keeps a deleted document apart from
+a later one with the same id. Only the `backup.json` files, `library.json` and
+`encryption.json` are not encrypted. The counts in them show what should be there.

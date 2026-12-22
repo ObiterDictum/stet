@@ -144,7 +144,11 @@ async function createLock(key: Uint8Array): Promise<Lock> {
 export async function openLibraryFiles(
   kept: LibraryFiles,
   options: OpenFilesOptions,
-): Promise<LibraryEncryption & { readonly files: LibraryFiles }> {
+): Promise<{
+  readonly files: LibraryFiles
+  readonly encryption: LibraryEncryption
+  getKey(): Promise<Uint8Array | null>
+}> {
   const computerKeys = options.computerKeys ?? null
   let lock: Lock | null = null
 
@@ -339,9 +343,7 @@ export async function openLibraryFiles(
   }
   if (found && !about?.isFullyEncrypted) await convertAll(found)
 
-  return {
-    files,
-
+  const encryption: LibraryEncryption = {
     isEncrypted: async () => (await readEncryption()) !== null,
 
     async encrypt({ recoveryCode }) {
@@ -402,5 +404,10 @@ export async function openLibraryFiles(
       const open = await findLock()
       return open && deriveKey(open.key, `stet app: ${purpose}`)
     },
+  }
+  return {
+    files,
+    encryption,
+    getKey: async () => (await findLock())?.key ?? null,
   }
 }

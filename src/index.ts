@@ -23,5 +23,13 @@ export type {
   LibraryEncryption,
   OpenFilesOptions,
 } from './library-encryption'
+export {
+  KEEP_DELETED_DAYS,
+  type BackupPlaces,
+  type BackupStatus,
+  type DeletedDocument,
+  type LibraryBackup,
+} from './backup'
+export * from './restore-backup'
 export { createRecoveryCode, isWellFormedRecoveryCode } from './recovery-code'
 export * from './tracker'

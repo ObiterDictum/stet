@@ -78,6 +78,10 @@ function defaultMessage(code: TrackerRefusalCode): string {
       return 'That is not the recovery code of this library.'
     case 'already_encrypted':
       return 'The library is already encrypted.'
+    case 'not_encrypted':
+      return 'The library has to be encrypted first.'
+    case 'backup_unavailable':
+      return 'The backup is not there. Its drive may not be connected.'
     case 'document_final':
       return 'The document has a final version and cannot accept further changes.'
     case 'milestones_unavailable':

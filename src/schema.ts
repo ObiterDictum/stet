@@ -197,6 +197,8 @@ export const trackerRefusalCodeSchema = z.enum([
   'library_locked',
   'wrong_recovery_code',
   'already_encrypted',
+  'not_encrypted',
+  'backup_unavailable',
 ])
 export type TrackerRefusalCode = z.infer<typeof trackerRefusalCodeSchema>
 
