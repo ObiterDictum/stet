@@ -123,7 +123,7 @@ describe('a library in a folder', () => {
     const files = createMemoryFiles()
     await files.create(
       'library.json',
-      new TextEncoder().encode('{"format":"stet-library","formatVersion":2}'),
+      new TextEncoder().encode('{"format":"stet-library","formatVersion":3}'),
     )
     await expect(openLibrary(files)).rejects.toMatchObject({
       code: 'newer_library',

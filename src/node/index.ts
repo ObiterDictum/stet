@@ -12,7 +12,13 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import type { LibraryFiles } from '../library'
+import type { LibraryFiles } from '../library-files'
+
+export {
+  findComputerKeys,
+  type CommandResult,
+  type RunCommand,
+} from './computer-keys'
 
 /** Where every app on this computer finds the same library. */
 export function defaultLibraryFolder(): string {

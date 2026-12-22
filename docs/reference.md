@@ -1128,6 +1128,9 @@ optional message and context.
 - `newer_history_file` — a history file uses a later version of the format.
 - `document_exists` — a history was added to a library that has the document.
 - `newer_library` — a library was made by a later version of Stet.
+- `library_locked` — an encrypted library was opened without a key.
+- `wrong_recovery_code` — a recovery code is mistyped or of another library.
+- `already_encrypted` — a library was to be encrypted twice.
 - `versions_left_out` — text cannot be attributed, because it may come from a
   version that this copy of the history does not include.
 
