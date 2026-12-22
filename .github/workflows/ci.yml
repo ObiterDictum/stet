@@ -74,11 +74,11 @@ jobs:
 
       - name: Test
         if: runner.os != 'Linux'
-        run: bun test --isolate src/library src/node
+        run: bun test --isolate src/library src/backup src/node
 
       - name: Test with a keyring
         if: runner.os == 'Linux'
         run: |
           dbus-run-session -- bash -c '
             echo test | gnome-keyring-daemon --unlock --components=secrets
-            bun test --isolate src/library src/node'
+            bun test --isolate src/library src/backup src/node'

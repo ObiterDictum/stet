@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { orderVerifiedSnapshots } from './chain'
+import { createBackup, type BackupPlaces, type LibraryBackup } from './backup'
 import type { DraftStore, SeparateDraft } from './drafts'
 import { TrackerRefusalError } from './errors'
 import { sha256Hex } from './hash'
@@ -72,12 +73,15 @@ export interface DocumentLibrary {
 }
 
 export type LibraryOptions = OpenFilesOptions & {
+  /** Without it, the library cannot be backed up. */
+  readonly backupPlaces?: BackupPlaces
   readonly now?: () => string
   readonly nextVersionId?: () => string
 }
 
 export type OwnLibrary = DocumentLibrary &
   LibraryEncryption & {
+    readonly backup: LibraryBackup
     /** Says who is using the library, or changes their name. */
     setPersonName(name: string): Promise<Person>
   }
@@ -103,8 +107,26 @@ export async function openLibrary(
   keptFiles: LibraryFiles,
   options: LibraryOptions = {},
 ): Promise<OwnLibrary> {
-  const { files, ...encryption } = await openLibraryFiles(keptFiles, options)
+  const opened = await openLibraryFiles(keptFiles, options)
+  const { encryption, getKey } = opened
   const now = options.now ?? (() => new Date().toISOString())
+  const { backup, watch, noteDeletion } = createBackup({
+    kept: keptFiles,
+    files: opened.files,
+    places: options.backupPlaces ?? null,
+    now,
+    isEncrypted: encryption.isEncrypted,
+    openWithSameKey: async (others) =>
+      openLibrary(others, {
+        computerKeys: {
+          read: getKey,
+          keep: async () => undefined,
+          forget: async () => undefined,
+        },
+      }),
+    addHistory: async (history) => addHistory(history),
+  })
+  const files = watch(opened.files)
   // Not a count: apps and people working apart must not reuse an id.
   const nextVersionId =
     options.nextVersionId ?? (() => `ver_${globalThis.crypto.randomUUID()}`)
@@ -360,8 +382,53 @@ export async function openLibrary(
     return readJson('person.json', personSchema)
   }
 
+  async function addHistory(history: DocumentHistory): Promise<void> {
+    const { documentId, title, fileExtension } = history
+    const home = await homeOf(documentId)
+    const taken = () =>
+      new TrackerRefusalError(
+        'document_exists',
+        `Document ${documentId} is already in the library.`,
+      )
+    if (await exists(home)) throw taken()
+    const versions: readonly VersionSnapshot[] = await orderVerifiedSnapshots(
+      history.versions,
+    )
+    if (versions.length === 0) throw notFound(documentId)
+    const about = documentSchema.parse({ documentId, title, fileExtension })
+    const marks: readonly Milestone[] = history.milestones.map((milestone) =>
+      milestoneSchema.parse(milestone),
+    )
+    const records = versions.map(({ meta }) =>
+      encodeRecord(documentVersionMetaSchema.parse(meta)),
+    )
+
+    await clearUnfinished(home)
+    await files.replace(`${home}/document.json`, encodeRecord(about))
+    if (history.draftOf) {
+      await files.replace(
+        `${home}/draft.json`,
+        encodeRecord(separateDraftSchema.parse(history.draftOf)),
+      )
+    }
+    for (const [index, milestone] of marks.entries()) {
+      await files.replace(
+        `${home}/milestones/${String(index + 1)}.json`,
+        encodeRecord(milestone),
+      )
+    }
+    // The first version last, as the document is not there until it is.
+    for (let index = versions.length - 1; index >= 0; index -= 1) {
+      const { meta, bytes } = versions[index]!
+      await keepContent(home, meta.contentHash, bytes)
+      const path = `${home}/versions/${String(index + 1)}.json`
+      if (!(await files.create(path, records[index]!))) throw taken()
+    }
+  }
+
   return {
     ...encryption,
+    backup,
     store,
     milestones,
     drafts,
@@ -423,51 +490,11 @@ export async function openLibrary(
     },
 
     async removeDocument(documentId) {
-      await files.remove(await homeOf(documentId))
-    },
-
-    async addHistory(history) {
-      const { documentId, title, fileExtension } = history
       const home = await homeOf(documentId)
-      const taken = () =>
-        new TrackerRefusalError(
-          'document_exists',
-          `Document ${documentId} is already in the library.`,
-        )
-      if (await exists(home)) throw taken()
-      const versions: readonly VersionSnapshot[] = await orderVerifiedSnapshots(
-        history.versions,
-      )
-      if (versions.length === 0) throw notFound(documentId)
-      const about = documentSchema.parse({ documentId, title, fileExtension })
-      const marks: readonly Milestone[] = history.milestones.map((milestone) =>
-        milestoneSchema.parse(milestone),
-      )
-      const records = versions.map(({ meta }) =>
-        encodeRecord(documentVersionMetaSchema.parse(meta)),
-      )
-
-      await clearUnfinished(home)
-      await files.replace(`${home}/document.json`, encodeRecord(about))
-      if (history.draftOf) {
-        await files.replace(
-          `${home}/draft.json`,
-          encodeRecord(separateDraftSchema.parse(history.draftOf)),
-        )
-      }
-      for (const [index, milestone] of marks.entries()) {
-        await files.replace(
-          `${home}/milestones/${String(index + 1)}.json`,
-          encodeRecord(milestone),
-        )
-      }
-      // The first version last, as the document is not there until it is.
-      for (let index = versions.length - 1; index >= 0; index -= 1) {
-        const { meta, bytes } = versions[index]!
-        await keepContent(home, meta.contentHash, bytes)
-        const path = `${home}/versions/${String(index + 1)}.json`
-        if (!(await files.create(path, records[index]!))) throw taken()
-      }
+      await noteDeletion(home)
+      await files.remove(home)
     },
+
+    addHistory,
   }
 }

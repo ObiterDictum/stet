@@ -1131,6 +1131,8 @@ optional message and context.
 - `library_locked` — an encrypted library was opened without a key.
 - `wrong_recovery_code` — a recovery code is mistyped or of another library.
 - `already_encrypted` — a library was to be encrypted twice.
+- `not_encrypted` — a library was to be backed up before it was encrypted.
+- `backup_unavailable` — a backup cannot be reached or written to.
 - `versions_left_out` — text cannot be attributed, because it may come from a
   version that this copy of the history does not include.
 
