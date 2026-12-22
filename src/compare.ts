@@ -1,8 +1,13 @@
+import {
+  alignIdentical,
+  alignParagraphs,
+  type AlignedBy,
+  type AlignedPair,
+} from './alignment'
 import { verifySnapshotIntegrity } from './chain'
 import { TrackerRefusalError } from './errors'
 import { docxFormat } from './formats/docx/format'
 import {
-  DocumentFormatError,
   trackedParagraphId,
   type DocumentFormat,
   type TrackedDocument,
@@ -14,8 +19,8 @@ import {
   type TrackedStory,
   type TrackedTable,
 } from './model'
+import { readSnapshotDocument } from './read-snapshot'
 import type { TrackerRefusal } from './schema'
-import { alignSimilarityMatches } from './similarity'
 import type { VersionSnapshot } from './storage'
 
 export type ComparisonChangeKind =
@@ -26,10 +31,7 @@ export type TextDeltaSegment = {
   readonly text: string
 }
 
-export type ParagraphAlignment =
-  'source_para_id' | 'text' | 'similarity' | 'none'
-
-type MatchedAlignment = Exclude<ParagraphAlignment, 'none'>
+export type ParagraphAlignment = AlignedBy | 'none'
 
 export type ParagraphComparison = {
   readonly kind: ComparisonChangeKind
@@ -130,18 +132,6 @@ type StoryPair = {
   readonly to?: TrackedStory
 }
 
-type ParagraphMatch = {
-  readonly fromIndex: number
-  readonly toIndex: number
-  readonly alignment: MatchedAlignment
-}
-
-type MatchResult = {
-  readonly matches: readonly ParagraphMatch[]
-  readonly matchedFrom: ReadonlySet<number>
-  readonly matchedTo: ReadonlySet<number>
-}
-
 function storyPairs(
   fromDocument: TrackedDocument,
   toDocument: TrackedDocument,
@@ -163,145 +153,6 @@ function storyPairs(
 
 function paragraphText(paragraph: TrackedParagraph): string {
   return paragraph.text
-}
-
-function countBy<T>(
-  items: readonly T[],
-  keyOf: (item: T) => string | undefined,
-): Map<string, number> {
-  const counts = new Map<string, number>()
-  for (const item of items) {
-    const key = keyOf(item)
-    if (key === undefined) continue
-    counts.set(key, (counts.get(key) ?? 0) + 1)
-  }
-  return counts
-}
-
-function alignParagraphs(
-  fromParagraphs: readonly TrackedParagraph[],
-  toParagraphs: readonly TrackedParagraph[],
-  byteIdentical = false,
-): MatchResult {
-  if (byteIdentical) {
-    const matches: ParagraphMatch[] = []
-    const matchedFrom = new Set<number>()
-    const matchedTo = new Set<number>()
-    const count = Math.min(fromParagraphs.length, toParagraphs.length)
-    for (let index = 0; index < count; index += 1) {
-      const fromParagraph = fromParagraphs[index]
-      const toParagraph = toParagraphs[index]
-      if (!fromParagraph || !toParagraph) continue
-      const alignment: ParagraphMatch['alignment'] =
-        fromParagraph.sourceId !== undefined &&
-        fromParagraph.sourceId === toParagraph.sourceId
-          ? 'source_para_id'
-          : 'text'
-      matches.push({ fromIndex: index, toIndex: index, alignment })
-      matchedFrom.add(index)
-      matchedTo.add(index)
-    }
-    return { matches, matchedFrom, matchedTo }
-  }
-  const fromIdCounts = countBy(
-    fromParagraphs,
-    (paragraph) => paragraph.sourceId,
-  )
-  const toIdCounts = countBy(toParagraphs, (paragraph) => paragraph.sourceId)
-  const fromTextCounts = countBy(fromParagraphs, paragraphText)
-  const toTextCounts = countBy(toParagraphs, paragraphText)
-
-  const ambiguousFrom = new Set<number>()
-  const ambiguousTo = new Set<number>()
-  for (let index = 0; index < fromParagraphs.length; index += 1) {
-    const id = fromParagraphs[index].sourceId
-    if (id === undefined) continue
-    if ((fromIdCounts.get(id) ?? 0) > 1 || (toIdCounts.get(id) ?? 0) > 1) {
-      ambiguousFrom.add(index)
-    }
-  }
-  for (let index = 0; index < toParagraphs.length; index += 1) {
-    const id = toParagraphs[index].sourceId
-    if (id === undefined) continue
-    if ((toIdCounts.get(id) ?? 0) > 1 || (fromIdCounts.get(id) ?? 0) > 1) {
-      ambiguousTo.add(index)
-    }
-  }
-
-  const matches: ParagraphMatch[] = []
-  const matchedFrom = new Set<number>()
-  const matchedTo = new Set<number>()
-
-  const toBySourceId = new Map<string, number>()
-  for (let index = 0; index < toParagraphs.length; index += 1) {
-    if (ambiguousTo.has(index)) continue
-    const id = toParagraphs[index].sourceId
-    if (id !== undefined) toBySourceId.set(id, index)
-  }
-  for (let fromIndex = 0; fromIndex < fromParagraphs.length; fromIndex += 1) {
-    if (ambiguousFrom.has(fromIndex)) continue
-    const id = fromParagraphs[fromIndex].sourceId
-    if (id === undefined) continue
-    const toIndex = toBySourceId.get(id)
-    if (toIndex === undefined) continue
-    if (matchedTo.has(toIndex)) continue
-    matches.push({ fromIndex, toIndex, alignment: 'source_para_id' })
-    matchedFrom.add(fromIndex)
-    matchedTo.add(toIndex)
-  }
-
-  const fromByText = new Map<string, number>()
-  for (let index = 0; index < fromParagraphs.length; index += 1) {
-    if (matchedFrom.has(index) || ambiguousFrom.has(index)) continue
-    const text = paragraphText(fromParagraphs[index])
-    if ((fromTextCounts.get(text) ?? 0) !== 1) continue
-    fromByText.set(text, index)
-  }
-  const toByText = new Map<string, number>()
-  for (let index = 0; index < toParagraphs.length; index += 1) {
-    if (matchedTo.has(index) || ambiguousTo.has(index)) continue
-    const text = paragraphText(toParagraphs[index])
-    if ((toTextCounts.get(text) ?? 0) !== 1) continue
-    toByText.set(text, index)
-  }
-  for (const [text, fromIndex] of fromByText) {
-    const toIndex = toByText.get(text)
-    if (toIndex === undefined) continue
-    if (matchedTo.has(toIndex)) continue
-    matches.push({ fromIndex, toIndex, alignment: 'text' })
-    matchedFrom.add(fromIndex)
-    matchedTo.add(toIndex)
-  }
-
-  const similarity = alignSimilarityMatches({
-    fromParagraphs: fromParagraphs.map((paragraph) => ({
-      text: paragraphText(paragraph),
-      ...(paragraph.style === undefined ? {} : { style: paragraph.style }),
-    })),
-    toParagraphs: toParagraphs.map((paragraph) => ({
-      text: paragraphText(paragraph),
-      ...(paragraph.style === undefined ? {} : { style: paragraph.style }),
-    })),
-    matches: matches.map((match) => ({
-      fromIndex: match.fromIndex,
-      toIndex: match.toIndex,
-    })),
-    matchedFrom,
-    matchedTo,
-    excludedFrom: ambiguousFrom,
-    excludedTo: ambiguousTo,
-  })
-  for (const match of similarity.matches) {
-    matches.push({
-      fromIndex: match.fromIndex,
-      toIndex: match.toIndex,
-      alignment: 'similarity',
-    })
-    matchedFrom.add(match.fromIndex)
-    matchedTo.add(match.toIndex)
-  }
-
-  return { matches, matchedFrom, matchedTo }
 }
 
 function tokenizeText(text: string): string[] {
@@ -462,7 +313,7 @@ function makeMatchedParagraph(
   storyPartName: string,
   fromParagraph: TrackedParagraph,
   toParagraph: TrackedParagraph,
-  alignment: MatchedAlignment,
+  alignment: AlignedBy,
   fromParagraphId: string,
   toParagraphId: string,
 ): ParagraphComparison {
@@ -512,12 +363,10 @@ function compareStoryParagraphs(
   toParagraphs: readonly TrackedParagraph[],
   byteIdentical = false,
 ): readonly ParagraphComparison[] {
-  const { matches, matchedFrom, matchedTo } = alignParagraphs(
-    fromParagraphs,
-    toParagraphs,
-    byteIdentical,
-  )
-  const matchByTo = new Map<number, ParagraphMatch>()
+  const { matches, matchedFrom, matchedTo } = (
+    byteIdentical ? alignIdentical : alignParagraphs
+  )(fromParagraphs, toParagraphs)
+  const matchByTo = new Map<number, AlignedPair>()
   for (const match of matches) matchByTo.set(match.toIndex, match)
 
   const removed: Array<{ fromIndex: number; comparison: ParagraphComparison }> =
@@ -932,24 +781,6 @@ export function compareDocuments(
   }
 }
 
-async function parseSnapshotDocument(
-  snapshot: VersionSnapshot,
-  format: DocumentFormat,
-): Promise<TrackedDocument> {
-  try {
-    return await format.read(snapshot.bytes)
-  } catch (error) {
-    if (error instanceof DocumentFormatError) {
-      throw new TrackerRefusalError(
-        'invalid_package',
-        `Version ${snapshot.meta.versionId} could not be parsed as a document package.`,
-        { versionId: snapshot.meta.versionId },
-      )
-    }
-    throw error
-  }
-}
-
 export async function compareVersionSnapshots(
   fromSnapshot: VersionSnapshot,
   toSnapshot: VersionSnapshot,
@@ -959,10 +790,10 @@ export async function compareVersionSnapshots(
   await verifySnapshotIntegrity(toSnapshot)
   const format = options.format ?? docxFormat
   const byteIdentical = sameBytes(fromSnapshot.bytes, toSnapshot.bytes)
-  const fromDocument = await parseSnapshotDocument(fromSnapshot, format)
+  const fromDocument = await readSnapshotDocument(fromSnapshot, format)
   const toDocument = byteIdentical
     ? fromDocument
-    : await parseSnapshotDocument(toSnapshot, format)
+    : await readSnapshotDocument(toSnapshot, format)
   return compareDocuments(fromDocument, toDocument, {
     ...options,
     ...(byteIdentical ? { byteIdentical: true } : {}),

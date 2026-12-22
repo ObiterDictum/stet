@@ -255,6 +255,15 @@ interface DocumentHistoryTracker {
     sentenceIndex: number,
     options?: BlameOptions,
   ): Promise<SentenceBlame>
+  traceParagraphs(
+    documentId: string,
+    versionId?: string,
+    options?: TraceOptions,
+  ): Promise<ParagraphTrace>
+  followParagraph(
+    input: FollowParagraphInput,
+    options?: TraceOptions,
+  ): Promise<FollowedParagraph>
   verifyAnchor(
     anchor: VersionAnchor,
     options?: { readonly documentId?: string },
@@ -560,7 +569,14 @@ after. Comparison never mutates snapshots or persistence.
 - `deltas` are ordered token-level segments with `kind` `unchanged`, `added`,
   or `removed`.
 - Paragraphs align by unique `sourceParaId` first, then by unique text.
-  Ambiguous duplicates are not matched and are reported as added and removed.
+  Ambiguous duplicates are not matched and are reported as added and removed,
+  except that a blank paragraph is paired with the blank one that comes after
+  the same paragraph.
+- An id gives way when its paragraphs share less than half their wording and
+  the wording clearly went elsewhere: the exact text is found once in the other
+  version, or a neighbour without a matching id is much closer. In Word the id
+  belongs to the paragraph mark, so the second part of a split paragraph keeps
+  it however short it is, and moved or pasted text gets a new one.
 - Paragraphs still unmatched are then compared conservatively within each
   order-preserving gap between existing anchors, so similarity matches never
   cross an anchor. Similarity is the multiset Dice coefficient over normalized
@@ -708,6 +724,31 @@ or display-name heuristic, and host-supplied identity resolvers are not
 implemented yet; mapping recorded author names to known identities remains a
 host/future extension. The tracker never reassigns missing tracked-change
 metadata to the version author.
+
+### Following a paragraph through the history
+
+Paragraph ids are not lasting: Word replaces them when text is moved, sorted or
+pasted, and replaces all of them if one is missing. `traceParagraphs` works out
+from the whole history which paragraph is which, and gives each paragraph of a
+version:
+
+- `identity`: the same in every version the paragraph is in. It is derived, not
+  stored, and versions saved later do not change it. Treat it as opaque.
+- `firstVersionId`, the version it first appears in, and `textVersionId`, the
+  one that gave it its present wording.
+- `mayBe`: identities of removed paragraphs it resembles but could not be
+  matched to. It is then treated as new, and this says that is not certain.
+
+`followParagraph` takes a paragraph of one version and finds it in another,
+earlier or later (the latest by default). The answer is `present` with the
+paragraph, `removed` with the version that removed it, `not_yet_added`, or
+`uncertain` with the candidates. A paragraph that was removed and comes back,
+by a restore or otherwise, is the same one if its id or its exact text shows it.
+
+Matching follows the rules in section 6. Limits: a paragraph that is both moved
+and reworded in one version is `uncertain` or treated as new, and a paragraph
+is not followed from one part of the document to another, such as from the body
+to a footnote, or into a header that was given another part name.
 
 ## 8. Version Anchors and Evidence Links
 

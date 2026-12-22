@@ -1,8 +1,8 @@
-import { verifySnapshotIntegrity, verifyVersionChain } from './chain'
+import { alignParagraphs } from './alignment'
+import { orderVerifiedSnapshots } from './chain'
 import { TrackerRefusalError } from './errors'
 import { docxFormat } from './formats/docx/format'
 import {
-  DocumentFormatError,
   trackedParagraphId,
   type DocumentFormat,
   type TrackedDocument,
@@ -10,8 +10,8 @@ import {
   type TrackedRevision,
   type TrackedStory,
 } from './model'
+import { readSnapshotDocument } from './read-snapshot'
 import type { TrackerRefusal, TrackerRefusalCode } from './schema'
-import { alignSimilarityMatches } from './similarity'
 import type { VersionMeta, VersionSnapshot } from './storage'
 
 export type SentenceSpan = {
@@ -209,21 +209,6 @@ type ParagraphState = {
   readonly sentences: readonly SentenceState[]
 }
 
-type ParagraphMatch = {
-  readonly previousIndex: number
-  readonly currentIndex: number
-  readonly alignment: 'source_para_id' | 'text' | 'similarity'
-}
-
-type AlignmentResult = {
-  readonly matches: readonly ParagraphMatch[]
-  readonly matchByCurrent: ReadonlyMap<number, ParagraphMatch>
-  readonly ambiguityByCurrent: ReadonlyMap<
-    number,
-    'ambiguous_identity' | 'unresolvable_identity'
-  >
-}
-
 type VersionProcessingContext = {
   readonly meta: VersionMeta
   readonly source: BaseChangeSource
@@ -243,17 +228,6 @@ function paragraphText(paragraph: TrackedParagraph): string {
 function countTexts(texts: readonly string[]): Map<string, number> {
   const counts = new Map<string, number>()
   for (const text of texts) counts.set(text, (counts.get(text) ?? 0) + 1)
-  return counts
-}
-
-function countValues(
-  values: readonly (string | undefined)[],
-): Map<string, number> {
-  const counts = new Map<string, number>()
-  for (const value of values) {
-    if (value === undefined) continue
-    counts.set(value, (counts.get(value) ?? 0) + 1)
-  }
   return counts
 }
 
@@ -377,156 +351,6 @@ function selectChangeForSentence(
   return changes.find((change) => changeMatchesText(change, text))
 }
 
-function alignParagraphsForBlame(
-  previousParagraphs: readonly TrackedParagraph[],
-  previousTexts: readonly string[],
-  currentParagraphs: readonly TrackedParagraph[],
-): AlignmentResult {
-  const previousIds = previousParagraphs.map((paragraph) => paragraph.sourceId)
-  const currentIds = currentParagraphs.map((paragraph) => paragraph.sourceId)
-  const previousIdCounts = countValues(previousIds)
-  const currentIdCounts = countValues(currentIds)
-  const previousTextCounts = countTexts(previousTexts)
-  const currentTexts = currentParagraphs.map(paragraphText)
-  const currentTextCounts = countTexts(currentTexts)
-
-  const ambiguousPrevious = new Set<number>()
-  const ambiguousCurrent = new Set<number>()
-  for (let index = 0; index < previousIds.length; index += 1) {
-    const id = previousIds[index]
-    if (id === undefined) continue
-    if (
-      (previousIdCounts.get(id) ?? 0) > 1 ||
-      (currentIdCounts.get(id) ?? 0) > 1
-    ) {
-      ambiguousPrevious.add(index)
-    }
-  }
-  for (let index = 0; index < currentIds.length; index += 1) {
-    const id = currentIds[index]
-    if (id === undefined) continue
-    if (
-      (currentIdCounts.get(id) ?? 0) > 1 ||
-      (previousIdCounts.get(id) ?? 0) > 1
-    ) {
-      ambiguousCurrent.add(index)
-    }
-  }
-
-  const matches: ParagraphMatch[] = []
-  const matchedPrevious = new Set<number>()
-  const matchedCurrent = new Set<number>()
-
-  const currentBySourceId = new Map<string, number>()
-  for (let index = 0; index < currentIds.length; index += 1) {
-    if (ambiguousCurrent.has(index)) continue
-    const id = currentIds[index]
-    if (id !== undefined) currentBySourceId.set(id, index)
-  }
-  for (
-    let previousIndex = 0;
-    previousIndex < previousIds.length;
-    previousIndex += 1
-  ) {
-    if (ambiguousPrevious.has(previousIndex)) continue
-    const id = previousIds[previousIndex]
-    if (id === undefined) continue
-    const currentIndex = currentBySourceId.get(id)
-    if (currentIndex === undefined || matchedCurrent.has(currentIndex)) continue
-    matches.push({
-      previousIndex,
-      currentIndex,
-      alignment: 'source_para_id',
-    })
-    matchedPrevious.add(previousIndex)
-    matchedCurrent.add(currentIndex)
-  }
-
-  const previousByText = new Map<string, number>()
-  for (let index = 0; index < previousParagraphs.length; index += 1) {
-    if (matchedPrevious.has(index) || ambiguousPrevious.has(index)) continue
-    const text = previousTexts[index]
-    if ((previousTextCounts.get(text) ?? 0) !== 1) continue
-    previousByText.set(text, index)
-  }
-  const currentByText = new Map<string, number>()
-  for (let index = 0; index < currentParagraphs.length; index += 1) {
-    if (matchedCurrent.has(index) || ambiguousCurrent.has(index)) continue
-    const text = currentTexts[index]
-    if ((currentTextCounts.get(text) ?? 0) !== 1) continue
-    currentByText.set(text, index)
-  }
-  for (const [text, previousIndex] of previousByText) {
-    const currentIndex = currentByText.get(text)
-    if (currentIndex === undefined || matchedCurrent.has(currentIndex)) continue
-    matches.push({ previousIndex, currentIndex, alignment: 'text' })
-    matchedPrevious.add(previousIndex)
-    matchedCurrent.add(currentIndex)
-  }
-
-  const similarity = alignSimilarityMatches({
-    fromParagraphs: previousParagraphs.map((paragraph, index) => ({
-      text: previousTexts[index] ?? paragraphText(paragraph),
-      ...(paragraph.style === undefined ? {} : { style: paragraph.style }),
-    })),
-    toParagraphs: currentParagraphs.map((paragraph, index) => ({
-      text: currentTexts[index] ?? paragraphText(paragraph),
-      ...(paragraph.style === undefined ? {} : { style: paragraph.style }),
-    })),
-    matches: matches.map((match) => ({
-      fromIndex: match.previousIndex,
-      toIndex: match.currentIndex,
-    })),
-    matchedFrom: matchedPrevious,
-    matchedTo: matchedCurrent,
-    excludedFrom: ambiguousPrevious,
-    excludedTo: ambiguousCurrent,
-  })
-  const ambiguousSimilarityCurrent = similarity.ambiguousTo
-  for (const match of similarity.matches) {
-    matches.push({
-      previousIndex: match.fromIndex,
-      currentIndex: match.toIndex,
-      alignment: 'similarity',
-    })
-    matchedPrevious.add(match.fromIndex)
-    matchedCurrent.add(match.toIndex)
-  }
-
-  const matchByCurrent = new Map<number, ParagraphMatch>()
-  for (const match of matches) matchByCurrent.set(match.currentIndex, match)
-
-  let unmatchedPrevious = 0
-  for (let index = 0; index < previousParagraphs.length; index += 1) {
-    if (!matchedPrevious.has(index)) unmatchedPrevious += 1
-  }
-
-  const ambiguityByCurrent = new Map<
-    number,
-    'ambiguous_identity' | 'unresolvable_identity'
-  >()
-  for (let index = 0; index < currentParagraphs.length; index += 1) {
-    if (matchedCurrent.has(index)) continue
-    if (ambiguousCurrent.has(index) || ambiguousSimilarityCurrent.has(index)) {
-      ambiguityByCurrent.set(index, 'ambiguous_identity')
-      continue
-    }
-    const text = currentTexts[index]
-    if (
-      (currentTextCounts.get(text) ?? 0) > 1 ||
-      (previousTextCounts.get(text) ?? 0) > 1
-    ) {
-      ambiguityByCurrent.set(index, 'ambiguous_identity')
-      continue
-    }
-    if (currentIds[index] === undefined && unmatchedPrevious > 0) {
-      ambiguityByCurrent.set(index, 'unresolvable_identity')
-    }
-  }
-
-  return { matches, matchByCurrent, ambiguityByCurrent }
-}
-
 function copySentenceState(
   span: SentenceSpan,
   previous: SentenceState,
@@ -616,7 +440,8 @@ function processParagraph(
   paragraph: TrackedParagraph,
   index: number,
   previousStates: readonly ParagraphState[],
-  alignment: AlignmentResult,
+  previousIndex: number | undefined,
+  ambiguityCode: TrackerRefusalCode | undefined,
   context: VersionProcessingContext,
 ): ParagraphState {
   const paragraphId = trackedParagraphId(paragraph, index)
@@ -645,9 +470,9 @@ function processParagraph(
     )
   }
 
-  const match = alignment.matchByCurrent.get(index)
-  if (match) {
-    const previous = previousStates[match.previousIndex]
+  const previous =
+    previousIndex === undefined ? undefined : previousStates[previousIndex]
+  if (previous) {
     if (!previous.resolved) {
       const refusal =
         previous.refusal ??
@@ -827,7 +652,6 @@ function processParagraph(
     )
   }
 
-  const ambiguityCode = alignment.ambiguityByCurrent.get(index)
   // Whether this paragraph is new or replaces one that is gone, wording found
   // nowhere in the previous version is the work of whoever saved this one.
   const newWording =
@@ -905,12 +729,12 @@ function processStory(
   previousStates: readonly ParagraphState[],
   context: VersionProcessingContext,
 ): readonly ParagraphState[] {
-  const previousParagraphs = previousStates.map((state) => state.paragraph)
-  const previousTexts = previousStates.map((state) => state.text)
-  const alignment = alignParagraphsForBlame(
-    previousParagraphs,
-    previousTexts,
+  const { matches, ambiguityByTo } = alignParagraphs(
+    previousStates.map((state) => state.paragraph),
     story.paragraphs,
+  )
+  const previousByIndex = new Map(
+    matches.map(({ fromIndex, toIndex }) => [toIndex, fromIndex]),
   )
   return story.paragraphs.map((paragraph, index) =>
     processParagraph(
@@ -918,7 +742,8 @@ function processStory(
       paragraph,
       index,
       previousStates,
-      alignment,
+      previousByIndex.get(index),
+      ambiguityByTo.get(index),
       context,
     ),
   )
@@ -943,24 +768,6 @@ function undecidableRefusalForChange(
   })
 }
 
-async function parseSnapshotForBlame(
-  snapshot: VersionSnapshot,
-  format: DocumentFormat,
-): Promise<TrackedDocument> {
-  try {
-    return await format.read(snapshot.bytes)
-  } catch (error) {
-    if (error instanceof DocumentFormatError) {
-      throw new TrackerRefusalError(
-        'invalid_package',
-        `Version ${snapshot.meta.versionId} could not be parsed as a document package.`,
-        { versionId: snapshot.meta.versionId },
-      )
-    }
-    throw error
-  }
-}
-
 export async function blameVersionChain(
   snapshots: readonly VersionSnapshot[],
   options: BlameOptions = {},
@@ -975,39 +782,11 @@ export async function blameVersionChain(
     }
   }
 
-  const report = verifyVersionChain(snapshots.map((snapshot) => snapshot.meta))
-  if (!report.isValid) {
-    const first = report.issues[0]
-    if (first) throw new TrackerRefusalError(first)
-    throw new TrackerRefusalError(
-      'invalid_lineage',
-      'The document version history is invalid.',
-    )
-  }
-
-  const snapshotById = new Map<string, VersionSnapshot>()
-  for (const snapshot of snapshots) {
-    snapshotById.set(snapshot.meta.versionId, snapshot)
-  }
-  const orderedSnapshots: VersionSnapshot[] = []
-  for (const meta of report.ordered) {
-    const snapshot = snapshotById.get(meta.versionId)
-    if (!snapshot) {
-      throw new TrackerRefusalError(
-        'version_not_found',
-        `Version ${meta.versionId} was not found in the supplied snapshots.`,
-        { versionId: meta.versionId },
-      )
-    }
-    orderedSnapshots.push(snapshot)
-  }
-
-  for (const snapshot of orderedSnapshots) {
-    await verifySnapshotIntegrity(snapshot)
-  }
+  const orderedSnapshots = await orderVerifiedSnapshots(snapshots)
+  const versionMetas = orderedSnapshots.map((snapshot) => snapshot.meta)
 
   const restoredFrom = new Map<string, string>()
-  for (const meta of report.ordered) {
+  for (const meta of versionMetas) {
     if (meta.restoredFromVersionId !== undefined) {
       restoredFrom.set(meta.versionId, meta.restoredFromVersionId)
     }
@@ -1042,7 +821,7 @@ export async function blameVersionChain(
   let versionIndex = 0
 
   for (const snapshot of orderedSnapshots) {
-    const document = await parseSnapshotForBlame(snapshot, format)
+    const document = await readSnapshotDocument(snapshot, format)
     const meta = snapshot.meta
     const restoreOf = restoredFrom.get(meta.versionId)
     const source: BaseChangeSource =
@@ -1158,7 +937,7 @@ export async function blameVersionChain(
     }
   }
   const sentences = paragraphs.flatMap((paragraph) => paragraph.sentences)
-  const versions: BlamedVersion[] = report.ordered.map((meta) => {
+  const versions: BlamedVersion[] = versionMetas.map((meta) => {
     const restored = restoredFrom.get(meta.versionId)
     return {
       versionId: meta.versionId,
@@ -1169,7 +948,7 @@ export async function blameVersionChain(
 
   return {
     versions,
-    latestVersionId: report.ordered.at(-1)?.versionId ?? null,
+    latestVersionId: versionMetas.at(-1)?.versionId ?? null,
     paragraphs,
     sentences,
     refusals,

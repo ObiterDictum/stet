@@ -299,3 +299,32 @@ export function getVersionAncestry(
   }
   return ordered.slice(0, index + 1)
 }
+
+/** The snapshots from first to last, once the chain and their bytes check out. */
+export async function orderVerifiedSnapshots(
+  snapshots: readonly VersionSnapshot[],
+): Promise<readonly VersionSnapshot[]> {
+  const report = verifyVersionChain(snapshots.map((snapshot) => snapshot.meta))
+  if (!report.isValid) {
+    const first = report.issues[0]
+    if (first) throw new TrackerRefusalError(first)
+    throw new TrackerRefusalError(
+      'invalid_lineage',
+      'The document version history is invalid.',
+    )
+  }
+  const byId = new Map(
+    snapshots.map((snapshot) => [snapshot.meta.versionId, snapshot]),
+  )
+  const ordered = report.ordered.map(({ versionId }) => {
+    const snapshot = byId.get(versionId)
+    if (snapshot) return snapshot
+    throw new TrackerRefusalError(
+      'version_not_found',
+      `Version ${versionId} was not found in the supplied snapshots.`,
+      { versionId },
+    )
+  })
+  for (const snapshot of ordered) await verifySnapshotIntegrity(snapshot)
+  return ordered
+}

@@ -184,6 +184,8 @@ function createFakeTracker(
     blameVersion: unused,
     blameParagraph: unused,
     blameSentence: unused,
+    traceParagraphs: unused,
+    followParagraph: unused,
     verifyAnchor: unused,
     getHistoryReceipt: unused,
     verifyHistoryReceipt: unused,

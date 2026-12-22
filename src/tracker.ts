@@ -18,6 +18,13 @@ import {
   type VersionChainReport,
 } from './chain'
 import {
+  followInVersionChain,
+  traceVersionChain,
+  type FollowedParagraph,
+  type ParagraphTrace,
+  type TraceOptions,
+} from './paragraph-trace'
+import {
   compareVersionSnapshots,
   type CompareVersionsOptions,
   type VersionComparison,
@@ -111,6 +118,15 @@ export type AddMilestoneInput = {
   readonly authorName?: string
 }
 
+export type FollowParagraphInput = {
+  readonly documentId: string
+  readonly versionId: string
+  readonly paragraphId: string
+  /** Needed only where two parts of the document use the same paragraph id. */
+  readonly storyPartName?: string
+  readonly toVersionId?: string
+}
+
 export type HistoryReceiptVerificationResult =
   | { readonly valid: true }
   | { readonly valid: false; readonly refusal: TrackerRefusal }
@@ -158,6 +174,17 @@ export interface DocumentHistoryTracker {
     sentenceIndex: number,
     options?: BlameOptions,
   ): Promise<SentenceBlame>
+  /** Gives each paragraph of a version the identity it has in every version. */
+  traceParagraphs(
+    documentId: string,
+    versionId?: string,
+    options?: TraceOptions,
+  ): Promise<ParagraphTrace>
+  /** Finds a paragraph of one version in another, the latest by default. */
+  followParagraph(
+    input: FollowParagraphInput,
+    options?: TraceOptions,
+  ): Promise<FollowedParagraph>
   verifyAnchor(
     anchor: VersionAnchor,
     options?: { readonly documentId?: string },
@@ -588,23 +615,17 @@ export function createHistoryTracker(
     })
   }
 
-  async function blameVersion(
+  /** A version and those before it. Nothing if the document has none. */
+  async function loadVersionsUpTo(
     documentId: string,
     versionId?: string,
-    options?: BlameOptions,
-  ): Promise<DocumentBlame> {
+  ): Promise<readonly VersionSnapshot[]> {
     const listing = await listHistory(documentId)
     throwInvalidChain(listing.report)
     const targetVersionId = versionId ?? listing.latestVersionId
-    if (targetVersionId === null) {
-      return blameVersionChain([], {
-        ...options,
-        format: options?.format ?? format,
-      })
-    }
-    const ancestry = getVersionAncestry(listing.versions, targetVersionId)
+    if (targetVersionId === null) return []
     const snapshots: VersionSnapshot[] = []
-    for (const meta of ancestry) {
+    for (const meta of getVersionAncestry(listing.versions, targetVersionId)) {
       const snapshot = await loadSnapshot(store, documentId, meta.versionId)
       if (
         snapshot.meta.versionId !== meta.versionId ||
@@ -618,10 +639,47 @@ export function createHistoryTracker(
       }
       snapshots.push(snapshot)
     }
-    return blameVersionChain(snapshots, {
+    return snapshots
+  }
+
+  async function blameVersion(
+    documentId: string,
+    versionId?: string,
+    options?: BlameOptions,
+  ): Promise<DocumentBlame> {
+    return blameVersionChain(await loadVersionsUpTo(documentId, versionId), {
       ...options,
       format: options?.format ?? format,
     })
+  }
+
+  async function traceParagraphs(
+    documentId: string,
+    versionId?: string,
+    options?: TraceOptions,
+  ): Promise<ParagraphTrace> {
+    return traceVersionChain(await loadVersionsUpTo(documentId, versionId), {
+      format: options?.format ?? format,
+    })
+  }
+
+  async function followParagraph(
+    input: FollowParagraphInput,
+    options?: TraceOptions,
+  ): Promise<FollowedParagraph> {
+    // All of them, as either version may be the later one.
+    const snapshots = await loadVersionsUpTo(input.documentId)
+    return followInVersionChain(
+      snapshots,
+      {
+        ...input,
+        toVersionId:
+          input.toVersionId ??
+          snapshots.at(-1)?.meta.versionId ??
+          input.versionId,
+      },
+      { format: options?.format ?? format },
+    )
   }
 
   async function blameParagraph(
@@ -988,6 +1046,8 @@ export function createHistoryTracker(
     blameVersion,
     blameParagraph,
     blameSentence,
+    traceParagraphs,
+    followParagraph,
     verifyAnchor,
     getHistoryReceipt,
     verifyHistoryReceipt,
