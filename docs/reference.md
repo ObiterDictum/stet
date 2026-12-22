@@ -368,6 +368,8 @@ the tracker recomputes SHA-256 over its bytes and compares the result with
 6. **Valid restore provenance.** When `restoredFromVersionId` is present, it
    must name an existing earlier version in the same chain; it cannot name
    itself or a later version.
+   A copy may leave versions out, if the version after them says so in
+   `leftOutBefore`; rules 2 and 6 then allow for those that are missing.
 7. **Append-only storage.** Saving and restoring append a new version and never
    mutate or remove earlier metadata or bytes.
 
@@ -1036,6 +1038,11 @@ for other programs.
 
 - `collectHistory({ store, milestones?, drafts? }, { documentId, title,
 fileExtension })` gathers a `DocumentHistory` from a host's stores.
+- `chooseVersions(history, versionIds)` returns a copy with only those versions
+  and their milestones, for someone who should not have the rest. The first
+  version after each gap gets `meta.leftOutBefore`, which says how many are
+  missing and carries the digests that let the copy be checked against the whole
+  history. The copy ends at the last version chosen and drops `draftOf`.
 - `writeHistoryFile(history, { maxBytes? })` returns the file's bytes. The same
   history always gives the same bytes. A history that does not check out is
   refused.
@@ -1048,9 +1055,17 @@ fileExtension })` gathers a `DocumentHistory` from a host's stores.
   New versions get random ids, so that two people carrying on from the same
   file cannot give different versions the same id.
 - `compareHistoryCopies(first, second)` says how a second copy of the same
-  document's history stands to the first: `same`, `ahead`, `behind`, `diverged`
-  or `unrelated`, with the last version they share and any milestones only the
-  second has. Versions are shared only if everything recorded about them agrees.
+  document's history stands to the first: `same`, `ahead`, `behind`, `diverged`,
+  `unrelated`, or `unclear` where too much was left out to tell, with the last version they share and any milestones only the
+  second has. Versions are shared only if everything recorded about them and all
+  before them agrees. Either copy may have versions left out.
+
+A tracker works on a history with versions left out. `blameVersion` does not
+attribute text that is new after a gap: it is unresolved with `versions_left_out`,
+unless a tracked change says who wrote it. For `traceParagraphs` and
+`followParagraph`, the first version with a paragraph, and the one that removed
+it, are the first of those included. A store that keeps such a history must keep
+`leftOutBefore`.
 
 History stays linear, so diverged copies are not joined into one chain. Call
 `combineDraft` with the other copy's latest bytes and `commonVersionId` as the
@@ -1111,6 +1126,8 @@ optional message and context.
 - `invalid_history_file` — a history file is damaged, incomplete, malformed or
   too large, or a history cannot be written as one.
 - `newer_history_file` — a history file uses a later version of the format.
+- `versions_left_out` — text cannot be attributed, because it may come from a
+  version that this copy of the history does not include.
 
 Error normalisation:
 

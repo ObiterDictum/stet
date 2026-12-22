@@ -1,5 +1,5 @@
 import { sha256Hex } from './hash'
-import type { VersionLineage } from './schema'
+import type { LeftOutVersions, VersionLineage } from './schema'
 
 export type VersionStoreErrorCode =
   'document_not_found' | 'version_not_found' | 'stale_base_version'
@@ -15,6 +15,11 @@ export interface VersionMeta {
   readonly reason: string | null
   readonly lineage?: VersionLineage
   readonly restoredFromVersionId?: string
+  /**
+   * Set where this copy of the history leaves out the versions just before
+   * this one. `parentVersionId` then names one that is not here.
+   */
+  readonly leftOutBefore?: LeftOutVersions
 }
 
 /** A version's metadata paired with its immutable document bytes. */

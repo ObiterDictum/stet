@@ -14,8 +14,9 @@ import {
 import { TrackerRefusalError } from './errors'
 import { createInMemoryMilestoneStore, type MilestoneStore } from './milestones'
 import {
-  computeHistoryDigest,
   historyDigestEntry,
+  historyPositions,
+  type HistoryPosition,
   verifyReceiptAgainstVersions,
 } from './receipts'
 import {
@@ -49,7 +50,7 @@ export type DocumentHistory = {
   readonly title: string
   /** What each version is when it is a file of its own, such as `docx`. */
   readonly fileExtension: string
-  /** Oldest first. */
+  /** Oldest first. Some may be left out: see `chooseVersions`. */
   readonly versions: readonly VersionSnapshot[]
   readonly milestones: readonly Milestone[]
   /** Set if the document is itself a separate draft of another. */
@@ -100,8 +101,8 @@ function parseManifest(value: unknown): Manifest {
   )
 }
 
-function versionFile(index: number, fileExtension: string): string {
-  return `versions/${String(index + 1)}.${fileExtension}`
+function versionFile(position: number, fileExtension: string): string {
+  return `versions/${String(position)}.${fileExtension}`
 }
 
 async function checkMilestones(manifest: Manifest): Promise<void> {
@@ -125,24 +126,48 @@ async function checkMilestones(manifest: Manifest): Promise<void> {
   }
 }
 
-async function digestOf(manifest: Pick<Manifest, 'versions'>): Promise<string> {
-  const latest = manifest.versions.at(-1)
-  const digest =
-    latest && (await computeHistoryDigest(manifest.versions, latest.versionId))
-  if (!digest) throw invalid('The history has no versions.')
-  return digest.historyDigest
+/** Finds each version's place, once the stretches between gaps agree. */
+async function locate(
+  versions: Manifest['versions'],
+): Promise<readonly HistoryPosition[]> {
+  const positions = await historyPositions(versions)
+  versions.forEach(({ versionId, leftOutBefore }, index) => {
+    if (
+      leftOutBefore &&
+      leftOutBefore.digestBefore !== (positions[index - 1]?.digest ?? null)
+    ) {
+      throw new TrackerRefusalError(
+        'history_rewritten',
+        `The history before version ${versionId} is not the one its versions were left out of.`,
+        { versionId },
+      )
+    }
+  })
+  return positions
 }
 
 function oneLine(text: string): string {
   return text.replace(/\s+/gu, ' ').trim()
 }
 
+function leftOutLine(count: number): string {
+  return count === 1
+    ? '(1 version is not included here)'
+    : `(${String(count)} versions are not included here)`
+}
+
 /** For whoever opens the file without Stet. Never read back. */
-function describe(manifest: Manifest): string {
-  const { document, versions, milestones } = manifest
-  const lines = versions.flatMap((version, index) => [
+function describe(
+  manifest: Manifest,
+  positions: readonly HistoryPosition[],
+): string {
+  const { document, milestones } = manifest
+  const lines = positions.flatMap(({ meta: version, position }) => [
+    ...(version.leftOutBefore
+      ? ['', leftOutLine(version.leftOutBefore.count)]
+      : []),
     '',
-    versionFile(index, document.fileExtension),
+    versionFile(position, document.fileExtension),
     `  Saved by ${oneLine(version.authorName)} on ${version.createdAt}`,
     ...(version.reason ? [`  ${oneLine(version.reason)}`] : []),
     ...milestones
@@ -155,7 +180,7 @@ function describe(manifest: Manifest): string {
   return [
     oneLine(document.title) || 'Untitled document',
     '',
-    'This file holds a document and its history. Every version is an ordinary',
+    'This file holds a document and its history. Each version is an ordinary',
     'file in the "versions" folder and can be opened by itself. history.json',
     'records who saved each one and when.',
     '',
@@ -185,7 +210,11 @@ export async function writeHistoryFile(
   options: HistoryFileOptions = {},
 ): Promise<Uint8Array> {
   const ordered = await orderVerifiedSnapshots(history.versions)
-  const versions = ordered.map(({ meta }) => historyDigestEntry(meta))
+  const versions = ordered.map(({ meta }) => ({
+    ...historyDigestEntry(meta),
+    ...(meta.leftOutBefore ? { leftOutBefore: meta.leftOutBefore } : {}),
+  }))
+  const positions = await historyPositions(versions)
   if (versions.length === 0) throw invalid('The history has no versions.')
   const manifest = parseManifest({
     format: HISTORY_FILE_FORMAT,
@@ -198,16 +227,18 @@ export async function writeHistoryFile(
     versions,
     milestones: history.milestones,
     draftOf: history.draftOf,
-    historyDigest: await digestOf({ versions }),
+    historyDigest: positions.at(-1)!.digest,
   })
+  await locate(manifest.versions)
   await checkMilestones(manifest)
 
   const files: Record<string, Uint8Array> = {
-    [READ_ME]: strToU8(describe(manifest)),
+    [READ_ME]: strToU8(describe(manifest, positions)),
     [MANIFEST]: strToU8(`${JSON.stringify(manifest, null, 2)}\n`),
   }
   ordered.forEach(({ bytes }, index) => {
-    files[versionFile(index, history.fileExtension)] = bytes
+    files[versionFile(positions[index]!.position, history.fileExtension)] =
+      bytes
   })
   assertFits(
     Object.values(files).map(({ byteLength }) => byteLength),
@@ -273,7 +304,8 @@ export async function readHistoryFile(
   if (ordered.some((meta, index) => meta !== versions[index])) {
     throw invalid('The versions are not listed oldest first.')
   }
-  if ((await digestOf(manifest)) !== manifest.historyDigest) {
+  const positions = await locate(versions)
+  if (positions.at(-1)?.digest !== manifest.historyDigest) {
     throw new TrackerRefusalError(
       'history_rewritten',
       'The history record was changed after the file was written.',
@@ -283,7 +315,8 @@ export async function readHistoryFile(
 
   const snapshots: VersionSnapshot[] = []
   for (const [index, meta] of versions.entries()) {
-    const content = files[versionFile(index, document.fileExtension)]
+    const { position } = positions[index]!
+    const content = files[versionFile(position, document.fileExtension)]
     if (!content) {
       throw invalid(
         `Version ${meta.versionId} is missing from the file.`,

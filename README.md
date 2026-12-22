@@ -19,7 +19,8 @@ The name is the proofreader's mark for "let it stand".
   wherever both changed the same words.
 - **Milestones.** Name a version, or mark it final so that nothing follows it.
 - **History files.** A document and its whole history in one file to send to
-  someone. Every version inside is an ordinary file that opens without Stet.
+  someone, or only the versions you choose. Each one inside is an ordinary file
+  that opens without Stet.
 - **Receipts.** A short record of the history so far. Kept somewhere else, it
   shows later whether that history was rewritten.
 
@@ -60,6 +61,9 @@ const file = await writeHistoryFile(
 )
 const history = await readHistoryFile(file) // checks everything in it
 ```
+
+To leave versions out, pass the history through `chooseVersions` first. The file
+then says how many are missing, but nothing about them.
 
 The [format is published](docs/history-file.md), so any program can read and
 write it.

@@ -66,6 +66,8 @@ function defaultMessage(code: TrackerRefusalCode): string {
       return 'The history file is invalid.'
     case 'newer_history_file':
       return 'The history file was made by a newer version of Stet.'
+    case 'versions_left_out':
+      return 'This may come from a version that this copy does not include.'
     case 'document_final':
       return 'The document has a final version and cannot accept further changes.'
     case 'milestones_unavailable':

@@ -360,26 +360,30 @@ describe('two copies of a history', () => {
     const mine = (await carriedOn(start, 'Mine\n')).history
     const theirs = (await carriedOn(start, 'Theirs\n')).history
     const commonVersionId = start.versions.at(-1)!.meta.versionId
-    expect(compareHistoryCopies(start, start).relation).toBe('same')
-    expect(compareHistoryCopies(start, theirs)).toMatchObject({
+    expect(await compareHistoryCopies(start, start)).toMatchObject({
+      relation: 'same',
+    })
+    expect(await compareHistoryCopies(start, theirs)).toMatchObject({
       relation: 'ahead',
       commonVersionId,
     })
-    expect(compareHistoryCopies(mine, start).relation).toBe('behind')
-    expect(compareHistoryCopies(mine, theirs)).toMatchObject({
+    expect(await compareHistoryCopies(mine, start)).toMatchObject({
+      relation: 'behind',
+    })
+    expect(await compareHistoryCopies(mine, theirs)).toMatchObject({
       relation: 'diverged',
       commonVersionId,
     })
     expect(
-      compareHistoryCopies(start, { ...start, documentId: 'other' }).relation,
-    ).toBe('unrelated')
+      await compareHistoryCopies(start, { ...start, documentId: 'other' }),
+    ).toMatchObject({ relation: 'unrelated' })
   })
 
   it('are not taken for the same because ids agree', async () => {
     const start = await lease()
     const [first, second, third] = start.versions
     expect(
-      compareHistoryCopies(start, {
+      await compareHistoryCopies(start, {
         ...start,
         versions: [
           first!,
@@ -401,7 +405,7 @@ describe('two copies of a history', () => {
       label: 'Agreed',
     })
     expect(
-      compareHistoryCopies(start, await collectHistory(stores, start)),
+      await compareHistoryCopies(start, await collectHistory(stores, start)),
     ).toMatchObject({ relation: 'same', newMilestones: [agreed] })
   })
 
@@ -442,7 +446,7 @@ describe('two copies of a history', () => {
       copies.push({ tracker, history: await collectHistory(stores, start) })
     }
     const [mine, theirs] = copies
-    const { commonVersionId } = compareHistoryCopies(
+    const { commonVersionId } = await compareHistoryCopies(
       mine!.history,
       theirs!.history,
     )
