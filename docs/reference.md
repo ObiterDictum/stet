@@ -1041,6 +1041,33 @@ A clause one side split or joined and the other changed is also one side or the
 other. If a table's columns were changed on both sides, the table is chosen as a whole. The combined
 version is attributed to whoever saves it.
 
+### Separate drafts
+
+A separate draft is a document of its own, started from a version of another and
+combined with it later. Neither document's history branches: each stays a single
+line of versions.
+
+- `tracker.startDraft({ documentId, versionId?, draftId, reason })` copies a
+  version, the latest by default, into a new document with the id `draftId`.
+- `tracker.draftOf(draftId)` says what a document is a draft of.
+  `tracker.listDrafts(documentId)` lists its drafts, oldest first.
+- `tracker.combineSeparateDraft({ draftId, draftVersionId?, currentVersionId?, choices? })`
+  returns the same result as `combineDraft`, and stores nothing.
+- `tracker.saveCombinedDraft` takes the same input with every field, saves the
+  next version of the document, and records what was combined. It refuses with
+  `undecided_changes` until every item has a choice, and with
+  `stale_base_version` if either document has changed since.
+
+A draft can be combined more than once. After the first time, only what changed in
+the draft since the last time is new, so a change that was turned down is not
+offered again. The draft itself is never changed, and does not pick up what
+changed in the document.
+
+A host supplies a `DraftStore` in the tracker's `drafts` option, with
+`loadDraft`, `listDrafts`, and `saveDraft`. `createInMemoryDraftStore` is one.
+Without it these operations refuse with `drafts_unavailable`. A draft can be
+started from a final document, but not combined with one.
+
 ## 12. Explicit Refusal and Error Semantics
 
 `TrackerRefusal` contains a `TrackerRefusalCode`, non-empty `message`, and
@@ -1087,6 +1114,9 @@ optional message and context.
   was requested after one was recorded.
 - `milestones_unavailable` — a milestone operation was called on a tracker
   without a `MilestoneStore`.
+- `drafts_unavailable` — a separate-draft operation was called on a tracker
+  without a `DraftStore`.
+- `undecided_changes` — a combined draft was saved with items still undecided.
 
 Error normalisation:
 

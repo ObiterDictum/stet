@@ -59,6 +59,10 @@ function defaultMessage(code: TrackerRefusalCode): string {
       return 'The milestone is invalid.'
     case 'milestone_conflict':
       return 'A milestone with the same label already exists for the document.'
+    case 'drafts_unavailable':
+      return 'Separate drafts are not configured for this tracker.'
+    case 'undecided_changes':
+      return 'Some changes still need a choice.'
     case 'document_final':
       return 'The document has a final version and cannot accept further changes.'
     case 'milestones_unavailable':

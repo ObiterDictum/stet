@@ -147,6 +147,8 @@ export const trackerRefusalCodeSchema = z.enum([
   'milestone_conflict',
   'document_final',
   'milestones_unavailable',
+  'drafts_unavailable',
+  'undecided_changes',
 ])
 export type TrackerRefusalCode = z.infer<typeof trackerRefusalCodeSchema>
 

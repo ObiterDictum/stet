@@ -39,10 +39,20 @@ import {
   type CombineDraftInput,
   type CombinedDraft,
 } from './combine-drafts'
+import type {
+  CombinedSeparateDraft,
+  CombineSeparateDraftInput,
+  DraftStore,
+  SaveCombinedDraftInput,
+  SeparateDraft,
+  StartDraftInput,
+  StartedDraft,
+} from './drafts'
 import {
   findDraftBase,
   readDocumentViews,
   reviewAgainstVersions,
+  type ReturnedDraftBase,
   type ReturnedDraftReview,
   type ReviewableVersion,
   type ReviewReturnedDraftInput,
@@ -141,6 +151,7 @@ export type HistoryReceiptVerificationResult =
 export type HistoryTrackerOptions = {
   readonly format?: DocumentFormat
   readonly milestones?: MilestoneStore
+  readonly drafts?: DraftStore
   readonly now?: () => string
   readonly nextMilestoneId?: () => string
 }
@@ -214,6 +225,21 @@ export interface DocumentHistoryTracker {
    * whatever was changed in both. Stores nothing.
    */
   combineDraft(input: CombineDraftInput): Promise<CombinedDraft>
+  /** Starts a document of its own from a version, to be combined later. */
+  startDraft(input: StartDraftInput): Promise<StartedDraft>
+  /** What a document is a draft of, or nothing if it is not one. */
+  draftOf(draftId: string): Promise<SeparateDraft | null>
+  /** The drafts started from a document, oldest first. */
+  listDrafts(documentId: string): Promise<readonly SeparateDraft[]>
+  /**
+   * Puts what was changed in a separate draft, since it was started or last
+   * combined, into the latest version of its document. Stores nothing.
+   */
+  combineSeparateDraft(
+    input: CombineSeparateDraftInput,
+  ): Promise<CombinedSeparateDraft>
+  /** Saves the result as the next version of the document. */
+  saveCombinedDraft(input: SaveCombinedDraftInput): Promise<VersionMeta>
 }
 
 function throwInvalidChain(report: VersionChainReport): void {
@@ -258,6 +284,7 @@ export function createHistoryTracker(
 ): DocumentHistoryTracker {
   const format = options.format ?? docxFormat
   const milestoneStore = options.milestones
+  const draftStore = options.drafts
   const now = options.now ?? (() => new Date().toISOString())
   let milestoneSequence = 0
   const nextMilestoneId =
@@ -1056,53 +1083,188 @@ export function createHistoryTracker(
     }
   }
 
-  async function combineDraft(
-    input: CombineDraftInput,
-  ): Promise<CombinedDraft> {
+  async function combineInto(input: {
+    readonly documentId: string
+    readonly base: ReturnedDraftBase
+    readonly baseBytes: Uint8Array
+    readonly latest: VersionSnapshot
+    readonly bytes: Uint8Array
+    readonly currentVersionId?: string
+    readonly choices?: CombineDraftInput['choices']
+  }): Promise<CombinedDraft> {
+    const { versionId } = input.latest.meta
     if (format.combine === undefined) {
       throw new TrackerRefusalError(
         'unsupported_construct',
         'Drafts in this format cannot be combined.',
       )
     }
+    if (
+      input.currentVersionId !== undefined &&
+      input.currentVersionId !== versionId
+    ) {
+      throw new TrackerRefusalError(
+        'stale_base_version',
+        `The draft was being combined with version ${input.currentVersionId}, but the latest is ${versionId}.`,
+        { versionId: input.currentVersionId },
+      )
+    }
+    const combined = await format.combine({
+      base: input.baseBytes,
+      current: input.latest.bytes,
+      draft: input.bytes,
+      choices: input.choices ?? {},
+      align: alignDrafts,
+    })
+    return {
+      documentId: input.documentId,
+      base: input.base,
+      currentVersionId: versionId,
+      undecided: combined.items.filter(({ choice }) => choice === null).length,
+      ...combined,
+      items: combined.items.map(withDeltas),
+    }
+  }
+
+  async function combineDraft(
+    input: CombineDraftInput,
+  ): Promise<CombinedDraft> {
     await assertDocumentNotFinal(input.documentId)
     try {
       const draft = await readDraft(input)
-      const latest = draft.versions.at(-1)!
-      const { versionId } = latest.meta
-      if (
-        input.currentVersionId !== undefined &&
-        input.currentVersionId !== versionId
-      ) {
-        throw new TrackerRefusalError(
-          'stale_base_version',
-          `The draft was being combined with version ${input.currentVersionId}, but the latest is ${versionId}.`,
-          { versionId: input.currentVersionId },
-        )
-      }
       const { base } = findDraftBase(draft)
       const from = draft.versions.find(
         ({ meta }) => meta.versionId === base.versionId,
       )!
-      const combined = await format.combine({
-        base: from.bytes,
-        current: latest.bytes,
-        draft: input.bytes,
-        choices: input.choices ?? {},
-        align: alignDrafts,
-      })
-      return {
-        documentId: input.documentId,
+      return await combineInto({
+        ...input,
         base,
-        currentVersionId: versionId,
-        undecided: combined.items.filter(({ choice }) => choice === null)
-          .length,
-        ...combined,
-        items: combined.items.map(withDeltas),
-      }
+        baseBytes: from.bytes,
+        latest: draft.versions.at(-1)!,
+      })
     } catch (error) {
       throw toTrackerRefusalError(error)
     }
+  }
+
+  function requireDraftStore(): DraftStore {
+    if (draftStore === undefined) {
+      throw new TrackerRefusalError('drafts_unavailable')
+    }
+    return draftStore
+  }
+
+  async function startDraft(input: StartDraftInput): Promise<StartedDraft> {
+    const drafts = requireDraftStore()
+    const from = await loadVerifiedVersion(input.documentId, input.versionId)
+    // The draft is new, so nothing stops this but an id that is taken.
+    const version = await saveVersion({
+      documentId: input.draftId,
+      baseVersionId: null,
+      bytes: from.bytes,
+      reason: input.reason,
+      ...(input.authorId === undefined ? {} : { authorId: input.authorId }),
+      ...(input.authorName === undefined
+        ? {}
+        : { authorName: input.authorName }),
+    })
+    const draft: SeparateDraft = {
+      draftId: input.draftId,
+      documentId: input.documentId,
+      versionId: from.meta.versionId,
+      authorId: version.authorId,
+      authorName: version.authorName,
+      createdAt: now(),
+      combined: null,
+    }
+    await drafts.saveDraft(draft)
+    return { draft, version }
+  }
+
+  async function combineSeparateDraft(
+    input: CombineSeparateDraftInput,
+  ): Promise<CombinedSeparateDraft> {
+    const draft = await requireDraftStore().loadDraft(input.draftId)
+    if (draft === null) {
+      throw new TrackerRefusalError(
+        'document_not_found',
+        'This document is not a draft of another.',
+      )
+    }
+    const { documentId, combined: last } = draft
+    await assertDocumentNotFinal(documentId)
+    const latest = await loadVerifiedVersion(documentId)
+    const theirs = await loadVerifiedVersion(draft.draftId)
+    const draftVersionId = theirs.meta.versionId
+    if (
+      input.draftVersionId !== undefined &&
+      input.draftVersionId !== draftVersionId
+    ) {
+      throw new TrackerRefusalError(
+        'stale_base_version',
+        `The draft was at version ${input.draftVersionId} when the choices were made, but its latest is ${draftVersionId}.`,
+        { versionId: input.draftVersionId },
+      )
+    }
+    // Once combined, only what changed in the draft since then is new.
+    const from = last
+      ? await loadVerifiedVersion(draft.draftId, last.draftVersionId)
+      : await loadVerifiedVersion(documentId, draft.versionId)
+    try {
+      const combined = await combineInto({
+        ...input,
+        documentId,
+        base: {
+          versionId: last?.versionId ?? draft.versionId,
+          match: 'chosen',
+          score: 1,
+          ambiguous: false,
+          candidates: [],
+        },
+        baseBytes: from.bytes,
+        latest,
+        bytes: theirs.bytes,
+      })
+      return { ...combined, draftId: draft.draftId, draftVersionId }
+    } catch (error) {
+      throw toTrackerRefusalError(error)
+    }
+  }
+
+  async function saveCombinedDraft(
+    input: SaveCombinedDraftInput,
+  ): Promise<VersionMeta> {
+    const { draftId, draftVersionId, currentVersionId, choices, ...rest } =
+      input
+    const { bytes, documentId, undecided } = await combineSeparateDraft({
+      draftId,
+      draftVersionId,
+      currentVersionId,
+      choices,
+    })
+    if (bytes === null) {
+      throw new TrackerRefusalError(
+        'undecided_changes',
+        `${String(undecided)} changes still need a choice.`,
+      )
+    }
+    const saved = await saveVersion({
+      ...rest,
+      documentId,
+      baseVersionId: currentVersionId,
+      bytes,
+    })
+    const drafts = requireDraftStore()
+    const draft = (await drafts.loadDraft(draftId))!
+    await drafts.saveDraft({
+      ...draft,
+      combined: {
+        draftVersionId,
+        versionId: saved.versionId,
+        createdAt: now(),
+      },
+    })
+    return saved
   }
 
   return {
@@ -1124,5 +1286,14 @@ export function createHistoryTracker(
     listMilestones,
     reviewReturnedDraft,
     combineDraft,
+    startDraft,
+    draftOf: async (draftId) => requireDraftStore().loadDraft(draftId),
+    listDrafts: async (documentId) =>
+      [...(await requireDraftStore().listDrafts(documentId))].sort(
+        (left, right) =>
+          Date.parse(left.createdAt) - Date.parse(right.createdAt),
+      ),
+    combineSeparateDraft,
+    saveCombinedDraft,
   }
 }
