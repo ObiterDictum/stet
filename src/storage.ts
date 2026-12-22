@@ -55,8 +55,7 @@ export interface RestoreVersionInput {
 }
 
 /**
- * Append-only persistence contract owned by the tracker. It is structurally
- * compatible with Scribo's `DocumentPersistenceAdapter`.
+ * Append-only persistence contract that hosts implement.
  */
 export interface VersionStore {
   loadVersion(documentId: string, versionId?: string): Promise<VersionSnapshot>
@@ -89,7 +88,8 @@ const VERSION_STORE_ERROR_CODES: ReadonlySet<string> = new Set([
 
 /**
  * Recognises a tracker `VersionStoreError` or any `Error` carrying one of the
- * tracker's storage error codes, including Scribo's persistence errors.
+ * tracker's storage error codes, so that hosts need not
+ * import this class.
  */
 export function isVersionStoreErrorLike(
   error: unknown,

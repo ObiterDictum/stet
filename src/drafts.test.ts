@@ -5,6 +5,7 @@ import { createInMemoryDraftStore } from './drafts'
 import { createInMemoryMilestoneStore } from './milestones'
 import { createInMemoryVersionStore } from './storage'
 import { createHistoryTracker } from './tracker'
+import { docxFormat } from './formats/docx/format'
 
 const PAY = 'The buyer must pay the price within thirty days of the invoice.'
 const DELIVER = 'The seller must deliver the goods to the warehouse in Leeds.'
@@ -16,6 +17,7 @@ const change = (lines: readonly string[], from: string, to: string) =>
 async function setUp() {
   const store = createInMemoryVersionStore()
   const tracker = createHistoryTracker(store, {
+    format: docxFormat,
     drafts: createInMemoryDraftStore(),
     milestones: createInMemoryMilestoneStore(),
   })
@@ -200,7 +202,7 @@ describe('separate drafts', () => {
       tracker.combineSeparateDraft({ draftId: 'main' }),
     ).rejects.toMatchObject({ code: 'document_not_found' })
     await expect(
-      createHistoryTracker(store).listDrafts('main'),
+      createHistoryTracker(store, { format: docxFormat }).listDrafts('main'),
     ).rejects.toMatchObject({ code: 'drafts_unavailable' })
   })
 })

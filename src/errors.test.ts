@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 
-import { DocumentPersistenceError } from '@scribo/core'
-import { OoxmlError } from '@scribo/ooxml'
-
 import {
   asTrackerRefusalError,
   toTrackerRefusalError,
@@ -12,17 +9,19 @@ import { DocumentFormatError } from './model'
 import { VersionStoreError } from './storage'
 
 describe('tracker error conversion', () => {
-  it('maps tracker, persistence, and OOXML errors to typed refusals', () => {
+  it('maps tracker, storage and format errors to typed refusals', () => {
     const refusal = new TrackerRefusalError('version_not_found', 'Missing.')
     expect(toTrackerRefusalError(refusal)).toBe(refusal)
     expect(
       toTrackerRefusalError(
-        new DocumentPersistenceError('stale_base_version', 'Stale.'),
+        new VersionStoreError('stale_base_version', 'Stale.'),
       ).code,
     ).toBe('stale_base_version')
-    expect(toTrackerRefusalError(new OoxmlError('invalid-package')).code).toBe(
-      'invalid_package',
-    )
+    expect(
+      toTrackerRefusalError(
+        new DocumentFormatError('Broken.', { code: 'invalid-package' }),
+      ).code,
+    ).toBe('invalid_package')
   })
 
   it('re-throws unknown errors instead of disguising them as unsupported_construct', () => {
@@ -34,7 +33,7 @@ describe('tracker error conversion', () => {
     expect(asTrackerRefusalError(unexpected)).toBeNull()
     expect(
       asTrackerRefusalError(
-        new DocumentPersistenceError('document_not_found', 'Missing.'),
+        new VersionStoreError('document_not_found', 'Missing.'),
       )?.code,
     ).toBe('document_not_found')
   })

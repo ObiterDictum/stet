@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 
-import { createInMemoryDocumentPersistenceAdapter } from '@scribo/core'
-import type { DocumentVersionMeta, DocumentVersionSnapshot } from '@scribo/core'
 import {
   applyDocumentEdits,
   createSyntheticDocx,
@@ -14,6 +12,12 @@ import { splitParagraphSentences, blameVersionChain } from './blame'
 import { sha256Hex } from './chain'
 import { TrackerRefusalError } from './errors'
 import { createHistoryTracker } from './tracker'
+import {
+  createInMemoryVersionStore,
+  type VersionSnapshot,
+  type VersionMeta,
+} from './storage'
+import { docxFormat } from './formats/docx/format'
 
 const INITIAL_TIME = '2026-01-01T10:00:00.000Z'
 const COLLEAGUE_TIME = '2026-01-02T10:00:00.000Z'
@@ -61,7 +65,7 @@ async function expectRefusal(
 }
 
 async function buildThreeVersionChain() {
-  const adapter = createInMemoryDocumentPersistenceAdapter({
+  const adapter = createInMemoryVersionStore({
     now: sequentialNow([
       INITIAL_TIME,
       COLLEAGUE_TIME,
@@ -69,7 +73,7 @@ async function buildThreeVersionChain() {
       RESTORE_TIME,
     ]),
   })
-  const tracker = createHistoryTracker(adapter)
+  const tracker = createHistoryTracker(adapter, { format: docxFormat })
   const documentId = 'doc-blame'
   const bytes1 = await createSyntheticDocx([
     { text: 'First sentence. Second sentence.', paraId: 'AAAAAAAA' },
@@ -338,7 +342,7 @@ describe('blameVersionChain', () => {
       'w:id="1" w:author="A. Smith"',
     ]) {
       const bytes = await makeTrackedChangeBytes(attributes)
-      const meta: DocumentVersionMeta = {
+      const meta: VersionMeta = {
         versionId: 'ver_1',
         parentVersionId: null,
         contentHash: await sha256Hex(bytes),
@@ -347,7 +351,9 @@ describe('blameVersionChain', () => {
         createdAt: INITIAL_TIME,
         reason: null,
       }
-      const blame = await blameVersionChain([{ meta, bytes }])
+      const blame = await blameVersionChain([{ meta, bytes }], {
+        format: docxFormat,
+      })
       expect(blame.paragraphs[0]).toMatchObject({
         resolved: false,
         changeSource: null,
@@ -359,7 +365,10 @@ describe('blameVersionChain', () => {
         ),
       ).toBe(true)
       await expectRefusal(
-        blameVersionChain([{ meta, bytes }], { strict: true }),
+        blameVersionChain([{ meta, bytes }], {
+          strict: true,
+          format: docxFormat,
+        }),
         'unresolvable_identity',
         'ver_1',
       )
@@ -367,10 +376,10 @@ describe('blameVersionChain', () => {
   })
 
   it('copies the version authorId only when tracked and version author names match', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([INITIAL_TIME, COLLEAGUE_TIME]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-matching-author'
     const bytes1 = await createSyntheticDocx([
       { text: 'Clause one.', paraId: 'AAAAAAAA' },
@@ -410,10 +419,10 @@ describe('blameVersionChain', () => {
   })
 
   it('marks ambiguous paragraph identities in reports and refuses in strict mode', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([INITIAL_TIME, COLLEAGUE_TIME]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-ambiguous'
     const bytes1 = await createSyntheticDocx(['Same.', 'Same.'])
     const v1 = await tracker.saveVersion({
@@ -450,10 +459,10 @@ describe('blameVersionChain', () => {
   })
 
   it('gives new wording to the version that saved it, whatever it replaced', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([INITIAL_TIME, COLLEAGUE_TIME]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-new-wording'
     const v1 = await tracker.saveVersion({
       documentId,
@@ -488,10 +497,10 @@ describe('blameVersionChain', () => {
   })
 
   it('refuses a paragraph with no identity that holds earlier wording', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([INITIAL_TIME, COLLEAGUE_TIME]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-unresolvable'
     const v1 = await tracker.saveVersion({
       documentId,
@@ -524,10 +533,10 @@ describe('blameVersionChain', () => {
   })
 
   it('attributes similarity-matched edits to the editing version and carries unchanged sentences forward', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([INITIAL_TIME, COLLEAGUE_TIME]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-similarity'
     const bytes1 = await createSyntheticDocx([
       'First sentence. Second sentence.',
@@ -606,10 +615,10 @@ describe('blameVersionChain', () => {
   })
 
   it('keeps equally similar candidate paragraphs ambiguous and refuses in strict mode', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([INITIAL_TIME, COLLEAGUE_TIME]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-similarity-ambiguous'
     const v1 = await tracker.saveVersion({
       documentId,
@@ -642,7 +651,7 @@ describe('blameVersionChain', () => {
 
   it('rejects corrupted snapshot bytes with integrity_mismatch', async () => {
     const bytes = await createSyntheticDocx(['Alpha.'])
-    const meta: DocumentVersionMeta = {
+    const meta: VersionMeta = {
       versionId: 'ver_1',
       parentVersionId: null,
       contentHash: await sha256Hex(bytes),
@@ -653,17 +662,17 @@ describe('blameVersionChain', () => {
     }
     const tampered = new Uint8Array(bytes)
     tampered[0] = (tampered[0] ?? 0) ^ 0xff
-    const snapshot: DocumentVersionSnapshot = { meta, bytes: tampered }
+    const snapshot: VersionSnapshot = { meta, bytes: tampered }
     await expectRefusal(
-      blameVersionChain([snapshot]),
+      blameVersionChain([snapshot], { format: docxFormat }),
       'integrity_mismatch',
       'ver_1',
     )
 
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: () => INITIAL_TIME,
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const saved = await tracker.saveVersion({
       documentId: 'doc-corrupt',
       baseVersionId: null,
@@ -683,7 +692,9 @@ describe('blameVersionChain', () => {
       restoreVersion: (input: Parameters<typeof adapter.restoreVersion>[0]) =>
         adapter.restoreVersion(input),
     }
-    const corruptedTracker = createHistoryTracker(tamperingAdapter)
+    const corruptedTracker = createHistoryTracker(tamperingAdapter, {
+      format: docxFormat,
+    })
     await expectRefusal(
       corruptedTracker.blameVersion('doc-corrupt', saved.versionId),
       'integrity_mismatch',

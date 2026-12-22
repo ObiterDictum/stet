@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 
-import { createInMemoryDocumentPersistenceAdapter } from '@scribo/core'
 import {
   applyDocumentEdits,
   parseDocx,
@@ -8,13 +7,12 @@ import {
   type OoxmlDocument,
 } from '@scribo/ooxml'
 
-import { buildConformanceCorpusFixture } from '../../ooxml/conformance/corpus-builder'
-import {
-  conformanceCorpusManifest,
-  type ConformanceCorpusProfileId,
-} from '../../ooxml/conformance/corpus-manifest'
+import { corpusDocument } from '../test/corpus'
+import { corpusManifest, type CorpusDocumentId } from '../test/corpus'
 import { sha256Hex } from './chain'
 import { createHistoryTracker } from './tracker'
+import { createInMemoryVersionStore } from './storage'
+import { docxFormat } from './formats/docx/format'
 
 const AUTHOR = 'A. Smith'
 const TRACKED_DATE = '2026-01-15T10:00:00.000Z'
@@ -24,7 +22,7 @@ type CorpusEdit = {
   readonly to: string
 }
 
-const corpusEdits: Record<ConformanceCorpusProfileId, CorpusEdit> = {
+const corpusEdits: Record<CorpusDocumentId, CorpusEdit> = {
   'numbered-clauses-defined-terms': {
     from: 'In this Agreement, the following definitions apply.',
     to: 'In this Agreement, the following definitions apply as amended.',
@@ -67,15 +65,15 @@ function sequentialNow() {
   return () => `2026-08-10T00:00:0${tick++}.000Z`
 }
 
-for (const profile of conformanceCorpusManifest) {
+for (const profile of corpusManifest) {
   describe(`conformance corpus ${profile.id}`, () => {
     it('verifies v1 integrity, compares v1 to itself as equal, detects a tracked edit with blame, and restores v1 as v3', async () => {
-      const fixtureBytes = await buildConformanceCorpusFixture(profile.id)
+      const fixtureBytes = await corpusDocument(profile.id)
       const documentId = `doc-${profile.id}`
-      const adapter = createInMemoryDocumentPersistenceAdapter({
+      const adapter = createInMemoryVersionStore({
         now: sequentialNow(),
       })
-      const tracker = createHistoryTracker(adapter)
+      const tracker = createHistoryTracker(adapter, { format: docxFormat })
 
       const v1 = await tracker.saveVersion({
         documentId,
@@ -234,9 +232,7 @@ for (const profile of conformanceCorpusManifest) {
 
 describe('conformance corpus numbered-clauses-defined-terms similarity alignment', () => {
   it('aligns an edited title without paragraph ids by similarity and attributes it to the editing version', async () => {
-    const fixtureBytes = await buildConformanceCorpusFixture(
-      'numbered-clauses-defined-terms',
-    )
+    const fixtureBytes = await corpusDocument('numbered-clauses-defined-terms')
     const document = await parseDocx(fixtureBytes)
     const originalTitle = 'Northbridge Holdings Ltd — Master Services Agreement'
     const editedTitle =
@@ -251,10 +247,10 @@ describe('conformance corpus numbered-clauses-defined-terms similarity alignment
       { type: 'replace_run_text', runId: titleRun.id, text: editedTitle },
     ])
     const v2Bytes = await serialiseDocx(document)
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow(),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-corpus-similarity'
     const v1 = await tracker.saveVersion({
       documentId,

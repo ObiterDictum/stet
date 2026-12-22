@@ -9,6 +9,7 @@ import {
   type VersionStore,
 } from './storage'
 import { createHistoryTracker } from './tracker'
+import { docxFormat } from './formats/docx/format'
 
 const encoder = new TextEncoder()
 
@@ -121,6 +122,7 @@ describe('tracker milestones', () => {
     })
     let nextId = 0
     const tracker = createHistoryTracker(store, {
+      format: docxFormat,
       milestones: createInMemoryMilestoneStore(),
       now: sequentialNow([MILESTONE_TIME_1, MILESTONE_TIME_2]),
       nextMilestoneId: () => {
@@ -203,6 +205,7 @@ describe('tracker milestones', () => {
   it('refuses duplicate labels regardless of case and surrounding whitespace', async () => {
     const store = createInMemoryVersionStore({ now: () => TIME_1 })
     const tracker = createHistoryTracker(store, {
+      format: docxFormat,
       milestones: createInMemoryMilestoneStore(),
       now: () => MILESTONE_TIME_1,
     })
@@ -233,6 +236,7 @@ describe('tracker milestones', () => {
   it('refuses empty or oversized labels and oversized notes', async () => {
     const store = createInMemoryVersionStore({ now: () => TIME_1 })
     const tracker = createHistoryTracker(store, {
+      format: docxFormat,
       milestones: createInMemoryMilestoneStore(),
       now: () => MILESTONE_TIME_1,
     })
@@ -277,6 +281,7 @@ describe('tracker milestones', () => {
       now: sequentialNow([TIME_1, TIME_2, TIME_3]),
     })
     const tracker = createHistoryTracker(store, {
+      format: docxFormat,
       milestones: createInMemoryMilestoneStore(),
       now: () => MILESTONE_TIME_1,
     })
@@ -355,6 +360,7 @@ describe('tracker milestones', () => {
       },
     }
     const tracker = createHistoryTracker(countingStore, {
+      format: docxFormat,
       milestones: createInMemoryMilestoneStore(),
       now: () => MILESTONE_TIME_1,
     })
@@ -405,7 +411,7 @@ describe('tracker milestones', () => {
 
   it('refuses milestone features when no milestone store is configured', async () => {
     const store = createInMemoryVersionStore({ now: () => TIME_1 })
-    const tracker = createHistoryTracker(store)
+    const tracker = createHistoryTracker(store, { format: docxFormat })
     const documentId = 'doc_no_milestone_store'
     await tracker.saveVersion({
       documentId,
@@ -435,6 +441,7 @@ describe('tracker milestones', () => {
       }),
     )
     const tracker = createHistoryTracker(store, {
+      format: docxFormat,
       milestones: createInMemoryMilestoneStore(),
       now: () => MILESTONE_TIME_1,
     })

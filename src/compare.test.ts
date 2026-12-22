@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 
-import type { DocumentVersionSnapshot } from '@scribo/core'
 import {
   applyDocumentEdits,
   canonicaliseParagraphIdentities,
@@ -14,6 +13,8 @@ import { verifySnapshotIntegrity, sha256Hex } from './chain'
 import { compareVersionSnapshots } from './compare'
 import { TrackerRefusalError } from './errors'
 import { compareOoxmlDocuments } from './formats/docx'
+import { type VersionSnapshot } from './storage'
+import { docxFormat } from './formats/docx/format'
 
 const FIXED_DATE = '2026-01-15T10:00:00.000Z'
 const AUTHOR = 'A. Smith'
@@ -64,7 +65,7 @@ async function expectRefusal(
 async function makeSnapshot(
   versionId: string,
   bytes: Uint8Array,
-): Promise<DocumentVersionSnapshot> {
+): Promise<VersionSnapshot> {
   return {
     meta: {
       versionId,
@@ -130,7 +131,11 @@ describe('compareOoxmlDocuments', () => {
     expect(comparison.refusals).toEqual([])
 
     const snapshot = await makeSnapshot('ver_1', bytes)
-    const snapshotComparison = await compareVersionSnapshots(snapshot, snapshot)
+    const snapshotComparison = await compareVersionSnapshots(
+      snapshot,
+      snapshot,
+      { format: docxFormat },
+    )
     expect(snapshotComparison.equal).toBe(true)
     expect(
       snapshotComparison.paragraphs.every((item) => item.kind === 'unchanged'),
@@ -765,7 +770,7 @@ describe('compareOoxmlDocuments', () => {
     const snapshot = await makeSnapshot('ver_bad', badBytes)
     await expect(verifySnapshotIntegrity(snapshot)).resolves.toBeUndefined()
     const refusal = await expectRefusal(
-      compareVersionSnapshots(snapshot, snapshot),
+      compareVersionSnapshots(snapshot, snapshot, { format: docxFormat }),
       'invalid_package',
       'ver_bad',
     )

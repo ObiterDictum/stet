@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 
-import { documentVersionLineageSchema } from '@scribo/contracts'
-
 import {
   documentVersionMetaSchema,
   trackerRefusalCodeSchema,
@@ -133,7 +131,7 @@ describe('document tracker contracts', () => {
     ).toBe(false)
   })
 
-  it('accepts full Scribo lineage objects and validates tracker-read lineage fields', () => {
+  it('accepts a host’s own lineage and validates tracker-read lineage fields', () => {
     const meta = {
       versionId: 'ver_2',
       parentVersionId: 'ver_1',
@@ -143,7 +141,7 @@ describe('document tracker contracts', () => {
       createdAt: '2026-01-01T12:00:00.000Z',
       reason: null,
     }
-    const lineage = documentVersionLineageSchema.parse({
+    const lineage = {
       version: 1,
       baseVersionId: 'ver_1',
       versionId: 'ver_2',
@@ -168,7 +166,7 @@ describe('document tracker contracts', () => {
           rejectOoxmlIds: ['r1'],
         },
       ],
-    })
+    }
     expect(documentVersionMetaSchema.parse({ ...meta, lineage })).toEqual({
       ...meta,
       lineage,

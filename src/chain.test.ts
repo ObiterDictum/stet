@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 
-import type { DocumentVersionLineage } from '@scribo/contracts'
-import type { DocumentVersionMeta } from '@scribo/core'
-
 import {
   assertValidVersionChain,
   getVersionAncestry,
@@ -11,15 +8,17 @@ import {
   verifyVersionChain,
 } from './chain'
 import { TrackerRefusalError } from './errors'
+import { type VersionLineage } from './schema'
+import { type VersionMeta } from './storage'
 
 const encoder = new TextEncoder()
 const FIXED_DATE = '2026-01-15T10:00:00.000Z'
 const HASH_A = 'a'.repeat(64)
 
 function versionMeta(
-  input: Pick<DocumentVersionMeta, 'versionId' | 'parentVersionId'> &
-    Partial<DocumentVersionMeta>,
-): DocumentVersionMeta {
+  input: Pick<VersionMeta, 'versionId' | 'parentVersionId'> &
+    Partial<VersionMeta>,
+): VersionMeta {
   return {
     contentHash: HASH_A,
     authorId: 'user-1',
@@ -30,10 +29,7 @@ function versionMeta(
   }
 }
 
-function lineage(
-  baseVersionId: string,
-  versionId: string,
-): DocumentVersionLineage {
+function lineage(baseVersionId: string, versionId: string): VersionLineage {
   return {
     version: 1,
     baseVersionId,

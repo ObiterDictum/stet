@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 
 import {
-  createInMemoryDocumentPersistenceAdapter,
-  type DocumentPersistenceAdapter,
-} from '@scribo/core'
-import {
   applyDocumentEdits,
   createSyntheticDocx,
   parseDocx,
@@ -21,6 +17,7 @@ import { sha256Hex } from './chain'
 import { TrackerRefusalError } from './errors'
 import { createInMemoryVersionStore, type VersionStore } from './storage'
 import { createHistoryTracker } from './tracker'
+import { docxFormat } from './formats/docx/format'
 
 const TIME_1 = '2026-01-01T10:00:00.000Z'
 const TIME_2 = '2026-01-02T10:00:00.000Z'
@@ -67,10 +64,10 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
 
 describe('createHistoryTracker history and persistence', () => {
   it('saves versions, lists history oldest-first, resolves ancestry, and loads verified versions', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([TIME_1, TIME_2]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-history'
     const bytes1 = await createSyntheticDocx(['Version one.'])
     const bytes2 = await createSyntheticDocx(['Version two.'])
@@ -126,15 +123,16 @@ describe('createHistoryTracker history and persistence', () => {
       'ver_2',
     ])
 
-    const reversedAdapter: DocumentPersistenceAdapter = {
+    const reversedAdapter: VersionStore = {
       loadVersion: (id, versionId) => adapter.loadVersion(id, versionId),
       saveVersion: (input) => adapter.saveVersion(input),
       listVersions: async (id) =>
         [...(await adapter.listVersions(id))].reverse(),
       restoreVersion: (input) => adapter.restoreVersion(input),
     }
-    const reversedHistory =
-      await createHistoryTracker(reversedAdapter).listHistory(documentId)
+    const reversedHistory = await createHistoryTracker(reversedAdapter, {
+      format: docxFormat,
+    }).listHistory(documentId)
     expect(
       reversedHistory.versions.map((version) => version.versionId),
     ).toEqual(['ver_1', 'ver_2'])
@@ -163,10 +161,10 @@ describe('createHistoryTracker history and persistence', () => {
   })
 
   it('rejects an invalid lineage base and stale baseVersionId on save', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([TIME_1, TIME_2]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-save-conflict'
     const bytes1 = await createSyntheticDocx(['Version one.'])
     const bytes2 = await createSyntheticDocx(['Version two.'])
@@ -227,10 +225,10 @@ describe('createHistoryTracker history and persistence', () => {
 
 describe('createHistoryTracker restoreVersion', () => {
   it('appends a new version copying the target bytes and leaves prior versions intact', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([TIME_1, TIME_2, TIME_3]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-restore'
     const bytes1 = await createSyntheticDocx(['Original version.'])
     const bytes2 = await createSyntheticDocx(['Updated version.'])
@@ -296,10 +294,10 @@ describe('createHistoryTracker restoreVersion', () => {
   })
 
   it('reports identical-content restores and refuses when requested', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([TIME_1, TIME_2, TIME_3]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-identical'
     const bytes1 = await createSyntheticDocx(['Version one.'])
     const bytes2 = await createSyntheticDocx(['Version two.'])
@@ -356,10 +354,10 @@ describe('createHistoryTracker restoreVersion', () => {
   })
 
   it('rejects a restore with a stale expectedBaseVersionId without touching history', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([TIME_1, TIME_2]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-stale-restore'
     const bytes1 = await createSyntheticDocx(['Version one.'])
     const bytes2 = await createSyntheticDocx(['Version two.'])
@@ -398,105 +396,68 @@ describe('createHistoryTracker restoreVersion', () => {
 })
 
 describe('createHistoryTracker storage seam', () => {
-  it('runs the same save, compare, restore and stale-restore cycle for both stores', async () => {
+  it('saves, compares, restores, and refuses a restore made against an older version', async () => {
     const bytes1 = await createSyntheticDocx(['Original version.'])
     const bytes2 = await createSyntheticDocx(['Updated version.'])
-    const storeFactories: readonly (readonly [string, () => VersionStore])[] = [
-      [
-        'tracker in-memory store',
-        () =>
-          createInMemoryVersionStore({
-            now: sequentialNow([TIME_1, TIME_2, TIME_3]),
-          }),
-      ],
-      [
-        'Scribo persistence adapter',
-        () =>
-          createInMemoryDocumentPersistenceAdapter({
-            now: sequentialNow([TIME_1, TIME_2, TIME_3]),
-          }),
-      ],
-    ]
-
-    const outcomes = []
-    for (const [, createStore] of storeFactories) {
-      const tracker = createHistoryTracker(createStore())
-      const documentId = 'doc-storage-seam'
-      const v1 = await tracker.saveVersion({
-        documentId,
-        baseVersionId: null,
-        bytes: bytes1,
-        reason: 'Initial',
-      })
-      const v2 = await tracker.saveVersion({
-        documentId,
-        baseVersionId: v1.versionId,
-        bytes: bytes2,
-        reason: 'Update',
-      })
-      const comparison = await tracker.compareVersions(
-        documentId,
-        v1.versionId,
-        v2.versionId,
-      )
-      const restored = await tracker.restoreVersion({
-        documentId,
-        targetVersionId: v1.versionId,
-        reason: 'Restore original',
-        expectedBaseVersionId: v2.versionId,
-      })
-      let refusal: {
-        readonly code: string
-        readonly message: string
-        readonly versionId?: string
-      } | null = null
-      try {
-        await tracker.restoreVersion({
-          documentId,
-          targetVersionId: v1.versionId,
-          reason: 'Stale restore',
-          expectedBaseVersionId: v1.versionId,
-        })
-      } catch (error) {
-        expect(error).toBeInstanceOf(TrackerRefusalError)
-        const refusalError = error as TrackerRefusalError
-        refusal = {
-          code: refusalError.code,
-          message: refusalError.message,
-          ...(refusalError.refusal.versionId === undefined
-            ? {}
-            : { versionId: refusalError.refusal.versionId }),
-        }
-      }
-      outcomes.push({
-        versionIds: [v1.versionId, v2.versionId],
-        comparison: {
-          equal: comparison.equal,
-          summary: comparison.summary,
-        },
-        restored: {
-          versionId: restored.meta.versionId,
-          parentVersionId: restored.meta.parentVersionId,
-          restoredFromVersionId: restored.meta.restoredFromVersionId,
-          previousLatestVersionId: restored.previousLatestVersionId,
-          identical: restored.identical,
-          identicalContent: restored.identicalContent,
-        },
-        refusal,
-      })
-    }
-
-    expect(outcomes[0]).toEqual(outcomes[1])
-    expect(outcomes[0]?.refusal?.code).toBe('stale_base_version')
+    const tracker = createHistoryTracker(
+      createInMemoryVersionStore({
+        now: sequentialNow([TIME_1, TIME_2, TIME_3]),
+      }),
+      { format: docxFormat },
+    )
+    const documentId = 'doc-storage-seam'
+    const v1 = await tracker.saveVersion({
+      documentId,
+      baseVersionId: null,
+      bytes: bytes1,
+      reason: 'Initial',
+    })
+    const v2 = await tracker.saveVersion({
+      documentId,
+      baseVersionId: v1.versionId,
+      bytes: bytes2,
+      reason: 'Update',
+    })
+    const comparison = await tracker.compareVersions(
+      documentId,
+      v1.versionId,
+      v2.versionId,
+    )
+    const restored = await tracker.restoreVersion({
+      documentId,
+      targetVersionId: v1.versionId,
+      reason: 'Restore original',
+      expectedBaseVersionId: v2.versionId,
+    })
+    expect(comparison.equal).toBe(false)
+    expect(restored).toMatchObject({
+      meta: {
+        versionId: 'ver_3',
+        parentVersionId: 'ver_2',
+        restoredFromVersionId: 'ver_1',
+      },
+      previousLatestVersionId: 'ver_2',
+      identicalContent: false,
+    })
+    const stale = tracker.restoreVersion({
+      documentId,
+      targetVersionId: v1.versionId,
+      reason: 'Stale restore',
+      expectedBaseVersionId: v1.versionId,
+    })
+    expect(stale).rejects.toMatchObject({
+      name: 'TrackerRefusalError',
+      code: 'stale_base_version',
+    })
   })
 })
 
 describe('createHistoryTracker compare and blame', () => {
   it('compares versions and resolves paragraph and sentence blame', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: sequentialNow([TIME_1, TIME_2]),
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-compare-blame'
     const bytes1 = await createSyntheticDocx([
       { text: 'First sentence. Second sentence.', paraId: 'AAAAAAAA' },
@@ -622,10 +583,10 @@ describe('createHistoryTracker compare and blame', () => {
 
 describe('version anchors and evidence links', () => {
   it('creates and verifies anchors, reporting mismatches explicitly', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: () => TIME_1,
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-anchor'
     const bytes = await createSyntheticDocx([
       { text: 'Anchored content.', paraId: 'AAAAAAAA' },
@@ -700,10 +661,10 @@ describe('version anchors and evidence links', () => {
   })
 
   it('refuses tampered bytes and invalid locators when verifying anchors', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: () => TIME_1,
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-anchor-invalid'
     const bytes = await createSyntheticDocx([
       { text: 'Anchored content.', paraId: 'AAAAAAAA' },
@@ -724,7 +685,7 @@ describe('version anchors and evidence links', () => {
       endOffset: 8,
     })
 
-    const tamperingAdapter: DocumentPersistenceAdapter = {
+    const tamperingAdapter: VersionStore = {
       loadVersion: async (id: string, versionId?: string) => {
         const snapshot = await adapter.loadVersion(id, versionId)
         const copy = new Uint8Array(snapshot.bytes)
@@ -735,8 +696,9 @@ describe('version anchors and evidence links', () => {
       listVersions: (id) => adapter.listVersions(id),
       restoreVersion: (input) => adapter.restoreVersion(input),
     }
-    const tampered =
-      await createHistoryTracker(tamperingAdapter).verifyAnchor(anchor)
+    const tampered = await createHistoryTracker(tamperingAdapter, {
+      format: docxFormat,
+    }).verifyAnchor(anchor)
     expect(tampered.valid).toBe(false)
     if (!tampered.valid) {
       expect(tampered.refusal.code).toBe('integrity_mismatch')
@@ -769,10 +731,10 @@ describe('version anchors and evidence links', () => {
   })
 
   it('creates evidence links for every evidence kind', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: () => TIME_1,
     })
-    const tracker = createHistoryTracker(adapter)
+    const tracker = createHistoryTracker(adapter, { format: docxFormat })
     const documentId = 'doc-evidence'
     const bytes = await createSyntheticDocx(['Evidence content.'])
     const meta = await tracker.saveVersion({

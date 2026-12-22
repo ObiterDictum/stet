@@ -4,22 +4,21 @@ import type { AnchorVerificationResult } from '../anchors'
 import type { BlameOptions, DocumentBlame } from '../blame'
 import type { CompareVersionsOptions, VersionComparison } from '../compare'
 import { isTrackerRefusalError, toTrackerRefusalError } from '../errors'
-import { isOoxmlError } from '../formats/docx/ooxml-error'
+import { DocumentFormatError } from '../model'
 import type {
   TrackerRefusal,
   HistoryReceipt,
   Milestone,
   VersionAnchor,
 } from '../schema'
-import { isVersionStoreErrorLike, type VersionStore } from '../storage'
-import {
-  createHistoryTracker,
-  type AddMilestoneInput,
-  type DocumentHistoryTracker,
-  type HistoryListing,
-  type HistoryReceiptVerificationResult,
-  type RestoreResult,
-  type RestoreTrackedVersionInput,
+import { isVersionStoreErrorLike } from '../storage'
+import type {
+  AddMilestoneInput,
+  DocumentHistoryTracker,
+  HistoryListing,
+  HistoryReceiptVerificationResult,
+  RestoreResult,
+  RestoreTrackedVersionInput,
 } from '../tracker'
 
 export type HistoryTrackerStatus = 'idle' | 'loading' | 'ready' | 'error'
@@ -76,7 +75,7 @@ function hasLoadedData(state: HistoryTrackerState): boolean {
 
 function expectedRefusalOf(error: unknown): TrackerRefusal | null {
   if (isTrackerRefusalError(error)) return error.refusal
-  if (isVersionStoreErrorLike(error) || isOoxmlError(error)) {
+  if (isVersionStoreErrorLike(error) || error instanceof DocumentFormatError) {
     return toTrackerRefusalError(error).refusal
   }
   return null
@@ -355,10 +354,8 @@ export function createHistoryTrackerController({
 }
 
 export interface UseHistoryTrackerOptions {
-  readonly store?: VersionStore
-  /** Deprecated alias for `store`. */
-  readonly adapter?: VersionStore
-  readonly tracker?: DocumentHistoryTracker
+  /** Keep the same one between renders. */
+  readonly tracker: DocumentHistoryTracker
   readonly documentId: string
 }
 
@@ -387,28 +384,16 @@ export interface UseHistoryTrackerResult extends HistoryTrackerState {
 }
 
 export function useHistoryTracker({
-  store,
-  adapter,
   tracker,
   documentId,
 }: UseHistoryTrackerOptions): UseHistoryTrackerResult {
-  const resolvedTracker = useMemo(() => {
-    if (tracker !== undefined) return tracker
-    const resolvedStore = store ?? adapter
-    if (resolvedStore === undefined) {
-      throw new Error(
-        'useHistoryTracker requires either a tracker or a persistence adapter.',
-      )
-    }
-    return createHistoryTracker(resolvedStore)
-  }, [store, adapter, tracker])
   const controller = useMemo(
     () =>
       createHistoryTrackerController({
-        tracker: resolvedTracker,
+        tracker,
         documentId,
       }),
-    [resolvedTracker, documentId],
+    [tracker, documentId],
   )
   const state = useSyncExternalStore(
     controller.subscribe,

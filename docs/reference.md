@@ -1,9 +1,8 @@
-# Scribo Legal Document History Tracker
+# Stet reference
 
-Scribo's legal document history tracker is a headless, UI-agnostic layer for
-preserving and explaining how a `.docx` document evolves across versions. It
-builds on immutable content-addressed `.docx` snapshots stored through the
-tracker-owned `VersionStore` and adds linear history verification, semantic
+Stet is a headless, UI-agnostic layer for preserving and explaining how a
+document evolves across versions. It builds on immutable content-addressed
+snapshots stored through the `VersionStore` a host supplies and adds linear history verification, semantic
 comparison, paragraph and sentence attribution, restore-as-new-version, version
 anchors, and evidence links.
 
@@ -12,21 +11,15 @@ Every operation either returns structured verified output or fails with a typed
 unrecognised construct, rewrites an earlier version, or silently retargets a
 write to a newer version.
 
-Dependency direction: `@scribo/tracker` depends on the editor packages
-(`@scribo/contracts`, `@scribo/core`, and `@scribo/ooxml`), never the reverse.
-Within the tracker, comparison, blame, anchor analysis, storage, error
-normalisation, and the React controller are format-neutral and host-neutral and
-do not import any `@scribo/*` module. Only the Word converter under
-`formats/docx/` and the Scribo integration under `integrations/scribo/` import
-`@scribo/*`. The editor packages do not import or depend on `@scribo/tracker`.
-`scripts/check-package-boundaries.mjs` enforces both boundaries. The tracker
-package manifest keeps its `@scribo/*` dependencies because those two seams
-still bridge to Scribo packages; packaging changes are handled separately.
+Comparison, attribution, anchors, storage, errors and the React controller know
+nothing of any one document format or host. Only `src/formats/docx` uses a Word
+package (`@scribo/ooxml`, which needs no editor) and only `src/react` uses
+React. `scripts/check-boundaries.mjs` enforces this.
 
 ## 1. Overview and Goals
 
-- **Immutable content-addressed versions.** Each version stores exact `.docx`
-  bytes and a SHA-256 `contentHash` over those bytes. Stored bytes and metadata
+- **Immutable content-addressed versions.** Each version stores exact
+  document bytes and a SHA-256 `contentHash` over those bytes. Stored bytes and metadata
   are never mutated after append.
 - **Strictly linear append-only history.** Every document has one root version
   and one ordered chain of versions. Saving and restoring only append.
@@ -56,22 +49,14 @@ still bridge to Scribo packages; packaging changes are handled separately.
 
 ## 2. Package Architecture
 
-The tracker owns its storage seam and lives in the tracker package:
+| Entry           | What it holds                                                     |
+| --------------- | ----------------------------------------------------------------- |
+| `stet`          | The tracker, its schemas, storage interfaces and in-memory stores |
+| `stet/docx`     | `docxFormat`, which reads and combines Word documents             |
+| `stet/markdown` | `markdownFormat`, which reads Markdown                            |
+| `stet/react`    | `useHistoryTracker`, a headless hook and controller               |
 
-- `@scribo/tracker` owns serialisable Zod contracts for tracker metadata,
-  refusals, anchors, and evidence links, the neutral document model and
-  converters, the `VersionStore` persistence seam and in-memory store, plus
-  chain verification, comparison, blame, restore orchestration, and anchor
-  verification.
-- `@scribo/tracker/react` optionally exposes a headless React hook and
-  controller over `@scribo/tracker`. React is an optional peer dependency; the
-  main `@scribo/tracker` entry has no React import.
-- `@scribo/tracker` also ships `integrations/scribo`, which adapts Scribo's
-  `DocumentPersistenceAdapter` to `VersionStore` and maps its persistence errors.
-- `@scribo/core` retains its `DocumentPersistenceAdapter` for Scribo editor
-  hosts; the tracker reaches it only through `integrations/scribo`.
-
-### `@scribo/tracker`: `schema.ts`
+### `stet`: `schema.ts`
 
 Strict Zod schemas and inferred types with no DOM, React, Node, auth, or
 database dependencies:
@@ -87,8 +72,8 @@ database dependencies:
 - `VersionEvidenceLink` / `versionEvidenceLinkSchema` — `id`, `kind`, `anchor`,
   offset-aware ISO `createdAt`, and optional bounded `summary`.
 - `VersionLineage` / `versionLineageSchema` — the lineage fields the tracker
-  reads (`baseVersionId` and `versionId`) with extra fields preserved, so full
-  Scribo lineage objects pass through unchanged.
+  reads (`baseVersionId` and `versionId`) with extra fields preserved, so a
+  host's own lineage passes through unchanged.
 - `DocumentVersionMetaWire` / `documentVersionMetaSchema` — `versionId`,
   `parentVersionId`, `contentHash`, `authorId`, `authorName`, `createdAt`,
   `reason`, optional `lineage`, optional `documentId`, optional
@@ -107,9 +92,9 @@ database dependencies:
 The tracker schemas own shapes only. They do not hash, parse packages, persist,
 or resolve identities.
 
-### `@scribo/tracker`: `storage.ts` persistence seam ownership
+### `stet`: `storage.ts` persistence seam ownership
 
-`@scribo/tracker` owns the storage interface and its supporting types:
+`stet` owns the storage interface and its supporting types:
 
 - `VersionMeta` — `versionId`, `parentVersionId`, `contentHash`, `authorId`,
   `authorName`, `createdAt`, `reason`, optional `lineage`, and optional
@@ -125,34 +110,18 @@ or resolve identities.
 - `VersionStoreError` — typed storage error with code `document_not_found`,
   `version_not_found`, or `stale_base_version`.
 - `isVersionStoreErrorLike(error)` — recognises a `VersionStoreError` or any
-  `Error` carrying one of those codes, including Scribo persistence errors,
-  without importing Scribo packages.
+  `Error` carrying one of those codes, so a host
+  can throw its own.
 - `InMemoryVersionStoreOptions` and `createInMemoryVersionStore(options?)` —
   append-only in-memory store with configurable author defaults, clock, hash
   function (defaulting to `sha256Hex`), and version ID allocator. It returns
   defensive copies, records `restoredFromVersionId` on restores, and enforces
   `expectedBaseVersionId` atomically.
 
-The tracker storage types are structurally compatible with `@scribo/core`'s
-`DocumentPersistenceAdapter`, `DocumentVersionMeta`, `DocumentVersionSnapshot`,
-`SaveDocumentVersionInput`, `RestoreDocumentVersionInput`, and
-`DocumentPersistenceError`. A Scribo adapter can be passed directly wherever a
-`VersionStore` is expected without a wrapper because `DocumentVersionLineage`
-is assignable to `VersionLineage`; `integrations/scribo` additionally exposes
-`fromScriboPersistence(adapter)` to return a `VersionStore` whose thrown
-Scribo persistence errors are converted to `VersionStoreError`.
+### `stet`: isolated tracker orchestration
 
-`@scribo/core` keeps its own adapter and error types for Scribo editor hosts. It
-does not depend on `@scribo/tracker` and does not absorb comparison, blame,
-anchor, or evidence logic.
-
-### `@scribo/tracker`: isolated tracker orchestration
-
-`@scribo/tracker` depends on `@scribo/contracts`, `@scribo/core`, and
-`@scribo/ooxml` only inside `formats/docx/` and `integrations/scribo/`. Its main
-entry has no React, DOM, HTTP, auth, database, or Node-specific dependency;
-React is an optional peer used only by the `@scribo/tracker/react` subpath. Its
-top-level exports, grouped by module, are:
+The main entry has no React, DOM, HTTP, auth, database, or Node-specific
+dependency. Its top-level exports, grouped by module, are:
 
 - `schema.ts` — strict Zod schemas and inferred types `VersionHash`,
   `versionHashSchema`, `VersionLocator`, `versionLocatorSchema`,
@@ -199,10 +168,12 @@ top-level exports, grouped by module, are:
   `HistoryTrackerOptions`, `SaveTrackedVersionInput`,
   `RestoreTrackedVersionInput`, `RestoreResult`, `AddMilestoneInput`,
   `HistoryReceiptVerificationResult`, and `DocumentHistoryTracker`.
+
+`stet/docx` and `stet/markdown` export:
+
 - `formats/docx` — `toTrackedDocument`, `docxFormat`,
   `compareOoxmlDocuments`, `verifyOoxmlAnchorLocator`, and `isOoxmlError`.
 - `formats/markdown` — `markdownFormat` and `parseMarkdown`.
-- `integrations/scribo` — `fromScriboPersistence` and `toScriboLineage`.
 
 `verifyVersionChain`, `createVersionAnchor`, `verifyVersionAnchor`,
 `verifyAnchorLocator`, `verifyOoxmlAnchorLocator`, `compareDocuments`,
@@ -212,11 +183,10 @@ Persistence-backed operations, document format reading, snapshot parsing,
 `compareVersionSnapshots`, `blameVersionChain`, and `sha256Hex` are
 asynchronous.
 
-`createHistoryTracker(store: VersionStore, options?)` accepts optional
-`{ format?: DocumentFormat, milestones?: MilestoneStore, now?: () => string,
-nextMilestoneId?: () => string }` and returns a `DocumentHistoryTracker`. A
-Scribo `DocumentPersistenceAdapter` can be passed directly as the store because
-`VersionStore` is structurally compatible:
+`createHistoryTracker(store: VersionStore, options)` takes `{ format:
+DocumentFormat, milestones?: MilestoneStore, drafts?: DraftStore, now?: () =>
+string, nextMilestoneId?: () => string }` and returns a
+`DocumentHistoryTracker`:
 
 ```ts
 interface DocumentHistoryTracker {
@@ -296,15 +266,14 @@ when no milestone store is configured. When a milestone store is configured,
 `SaveTrackedVersionInput` contains `documentId`, `baseVersionId`, `bytes`,
 `reason`, optional `lineage`, `authorId`, and `authorName`.
 
-### `@scribo/tracker/react`: optional headless hook and controller
+### `stet/react`: optional headless hook and controller
 
-`@scribo/tracker/react` exports `useHistoryTracker` and
-`createHistoryTrackerController` over a host-provided `VersionStore` or an
-existing `DocumentHistoryTracker`, along with the types
+`stet/react` exports `useHistoryTracker` and
+`createHistoryTrackerController` over a `DocumentHistoryTracker`, along with the types
 `HistoryTrackerStatus`, `HistoryTrackerState`, `RestoreHistoryInput`,
 `HistoryTrackerController`, `HistoryTrackerControllerOptions`,
 `UseHistoryTrackerOptions`, and `UseHistoryTrackerResult`. React is an optional
-peer dependency of `@scribo/tracker`, and the main `@scribo/tracker` entry does
+peer dependency of `stet`, and the main `stet` entry does
 not import React.
 
 - `HistoryTrackerController` exposes `getState`, `subscribe`, `refresh`,
@@ -319,13 +288,12 @@ not import React.
 - Once `restore` succeeds, a newer concurrent operation cannot make it return
   null. Only the follow-up history reload is guarded against a newer `refresh`
   so stale history never overwrites newer state.
-- Expected tracker, persistence, and OOXML errors are normalised into
+- Expected tracker, storage, and format errors are normalised into
   `state.error`. Unexpected runtime errors clear the loading state and are
   rethrown rather than masked as refusals.
-- `useHistoryTracker` accepts `{ documentId, store?, tracker? }`, requires one
-  of `store` or `tracker`, and returns state plus bound actions via
-  `useSyncExternalStore`. `adapter` remains as a deprecated alias for `store`.
-  It renders no markup.
+- `useHistoryTracker` accepts `{ documentId, tracker }` and returns state plus
+  bound actions via `useSyncExternalStore`. Keep the same tracker between
+  renders. It renders no markup.
 
 ## 3. Document formats
 
@@ -355,9 +323,9 @@ Two converters ship with the tracker:
 
 - `docxFormat` (under `formats/docx/`) uses the Word parser and maps stories,
   paragraphs, tables, tracked revisions, and non-story parts into the neutral
-  model. `toTrackedDocument` exposes the pure Word-to-neutral conversion, while
-  `compareOoxmlDocuments` and `verifyOoxmlAnchorLocator` are compatibility
-  wrappers over the neutral analysis functions. Word formatting signatures,
+  model. `toTrackedDocument` exposes the pure Word-to-neutral conversion, and
+  `compareOoxmlDocuments` and `verifyOoxmlAnchorLocator` take parsed Word
+  documents. Word formatting signatures,
   tracked-change metadata, and non-story part canonical signatures reproduce the
   existing Word behaviour.
 - `markdownFormat` (under `formats/markdown/`) is a small dependency-free
@@ -367,20 +335,10 @@ Two converters ship with the tracker:
   with markers stripped; list items become `list` paragraphs; fenced code
   blocks become one `code` paragraph.
 
-All functions that read document bytes — `compareVersionSnapshots`,
-`blameVersionChain`, `verifyAnchor` on a tracker, and the tracker-level
-`compareVersions` and `blameVersion` operations — accept an optional
-`format?: DocumentFormat`. When omitted, the format defaults to `docxFormat`, so
-existing Word callers and results are unchanged. `createHistoryTracker` accepts
-`{ format?: DocumentFormat }` as its second argument.
-
-The tracker's analysis and storage modules do not import `@scribo/ooxml`,
-`@scribo/contracts`, `@scribo/core`, or any other `@scribo/*` module. Files under
-`formats/docx/` may import `@scribo/ooxml` and nothing else from Scribo, so
-reading and combining Word files does not need the editor. Only
-`integrations/scribo/` may import other editor packages.
-`scripts/check-package-boundaries.mjs` enforces these rules and the rule that
-editor packages never import `@scribo/tracker`.
+`createHistoryTracker` needs a `format`, and so do the functions that read
+document bytes themselves: `compareVersionSnapshots`, `blameVersionChain` and
+`traceVersionChain`. `compareVersions` and `blameVersion` on a tracker accept
+another `format` for one call.
 
 ## 4. Data Model and Linear Append-Only Invariants
 
@@ -1138,7 +1096,7 @@ stale write, or assigns an uncertain author.
 
 ## 13. Host Integration Boundary
 
-Scribo remains headless and stateless. The host owns:
+Stet remains headless and stateless. The host owns:
 
 - **History UI.** Version timelines, labels, comparison rendering, restore
   confirmation, conflict recovery, localization, and accessibility. The host
@@ -1147,9 +1105,8 @@ Scribo remains headless and stateless. The host owns:
   writes, atomic optimistic concurrency, unique IDs, immutable blob storage,
   tenant isolation, retention, and migrations. The store records
   `restoredFromVersionId` on restores and enforces `expectedBaseVersionId`.
-  Scribo hosts can bridge their `DocumentPersistenceAdapter` through
-  `fromScriboPersistence`. Hosts can persist and transmit metadata using the
-  `@scribo/tracker` schemas.
+  Hosts can persist and transmit metadata using the
+  `stet` schemas.
 - **Identity and access.** Resolving the acting identity, enforcing
   permissions, recording audit logs, and supplying any future identity resolver
   for tracked-change author names. Mapping recorded author names to known
@@ -1169,8 +1126,7 @@ Current extensions intentionally left to hosts or future work:
   counts);
 - host identity resolvers for tracked-change author strings.
 
-No Scribo package performs network I/O, reads credentials, writes database
+Stet never performs network I/O, reads credentials, writes database
 rows, renders UI, or resolves product authorization. Hosts integrate through
 `VersionStore`, `VersionAnchor`, `VersionEvidenceLink`, and the public
-`@scribo/tracker` APIs; Scribo hosts may bridge `DocumentPersistenceAdapter`
-with `fromScriboPersistence`.
+`stet` APIs.

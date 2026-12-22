@@ -4,7 +4,7 @@ const trackerIdSchema = z.string().min(1).max(255)
 
 /**
  * The part of a version's lineage that the tracker reads. Additional lineage
- * fields are preserved so full Scribo lineage objects pass through unchanged.
+ * fields are preserved so a host's own lineage passes through unchanged.
  */
 export const versionLineageSchema = z
   .object({

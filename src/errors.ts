@@ -1,4 +1,3 @@
-import { isOoxmlError } from './formats/docx/ooxml-error'
 import { DocumentFormatError } from './model'
 import {
   trackerRefusalSchema,
@@ -127,7 +126,7 @@ export function isTrackerRefusalError(
   return error instanceof TrackerRefusalError
 }
 
-function ooxmlRefusalCode(code: string | undefined): TrackerRefusalCode {
+function formatRefusalCode(code: string | undefined): TrackerRefusalCode {
   switch (code) {
     case 'invalid-package':
     case 'package-limits-exceeded':
@@ -161,15 +160,7 @@ export function toTrackerRefusalError(
 
   if (error instanceof DocumentFormatError) {
     return new TrackerRefusalError(
-      ooxmlRefusalCode(error.code),
-      error.message,
-      context,
-    )
-  }
-
-  if (isOoxmlError(error)) {
-    return new TrackerRefusalError(
-      ooxmlRefusalCode(error.code),
+      formatRefusalCode(error.code),
       error.message,
       context,
     )
@@ -185,8 +176,7 @@ export function asTrackerRefusalError(
   if (
     error instanceof TrackerRefusalError ||
     isVersionStoreErrorLike(error) ||
-    error instanceof DocumentFormatError ||
-    isOoxmlError(error)
+    error instanceof DocumentFormatError
   ) {
     return toTrackerRefusalError(error, context)
   }

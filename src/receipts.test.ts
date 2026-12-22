@@ -10,6 +10,7 @@ import {
   type VersionStore,
 } from './storage'
 import { createHistoryTracker } from './tracker'
+import { docxFormat } from './formats/docx/format'
 
 const encoder = new TextEncoder()
 
@@ -104,7 +105,10 @@ describe('history receipts', () => {
     const store = createInMemoryVersionStore({
       now: sequentialNow([TIME_1, TIME_2, TIME_3, TIME_4]),
     })
-    const tracker = createHistoryTracker(store, { now: () => ISSUED_AT })
+    const tracker = createHistoryTracker(store, {
+      format: docxFormat,
+      now: () => ISSUED_AT,
+    })
     const documentId = 'doc_receipt_round_trip'
 
     const v1 = await tracker.saveVersion({
@@ -188,7 +192,10 @@ describe('history receipts', () => {
       hashBytes: async (bytes) => nodeSha256Hex(bytes),
       nextVersionId: (_documentId, versionNumber) => `ver_${versionNumber}`,
     })
-    const tracker = createHistoryTracker(store, { now: () => ISSUED_AT })
+    const tracker = createHistoryTracker(store, {
+      format: docxFormat,
+      now: () => ISSUED_AT,
+    })
     const documentId = 'doc_digest_fixture'
 
     await tracker.saveVersion({
@@ -248,7 +255,10 @@ describe('history receipts', () => {
       now: sequentialNow([TIME_1, TIME_2]),
       hashBytes: async (bytes) => nodeSha256Hex(bytes),
     })
-    const tracker = createHistoryTracker(store, { now: () => ISSUED_AT })
+    const tracker = createHistoryTracker(store, {
+      format: docxFormat,
+      now: () => ISSUED_AT,
+    })
     const documentId = 'doc_digest_restore'
     const bytes = bytesOf('restorable bytes')
     const v1 = await tracker.saveVersion({
@@ -302,7 +312,10 @@ describe('history receipts', () => {
         now: sequentialNow([TIME_1, TIME_2, TIME_3]),
       }),
     )
-    const tracker = createHistoryTracker(store, { now: () => ISSUED_AT })
+    const tracker = createHistoryTracker(store, {
+      format: docxFormat,
+      now: () => ISSUED_AT,
+    })
     const documentId = 'doc_tamper_metadata'
     const v1 = await tracker.saveVersion({
       documentId,
@@ -369,7 +382,10 @@ describe('history receipts', () => {
     const { store, hooks } = createTamperableStore(
       createInMemoryVersionStore({ now: sequentialNow([TIME_1, TIME_2]) }),
     )
-    const tracker = createHistoryTracker(store, { now: () => ISSUED_AT })
+    const tracker = createHistoryTracker(store, {
+      format: docxFormat,
+      now: () => ISSUED_AT,
+    })
     const documentId = 'doc_tamper_bytes_only'
     const v1 = await tracker.saveVersion({
       documentId,
@@ -405,7 +421,10 @@ describe('history receipts', () => {
         now: sequentialNow([TIME_1, TIME_2, TIME_3]),
       }),
     )
-    const tracker = createHistoryTracker(store, { now: () => ISSUED_AT })
+    const tracker = createHistoryTracker(store, {
+      format: docxFormat,
+      now: () => ISSUED_AT,
+    })
     const documentId = 'doc_tamper_consistent'
     const v1 = await tracker.saveVersion({
       documentId,
@@ -460,7 +479,10 @@ describe('history receipts', () => {
     const store = createInMemoryVersionStore({
       now: sequentialNow([TIME_1, TIME_2]),
     })
-    const tracker = createHistoryTracker(store, { now: () => ISSUED_AT })
+    const tracker = createHistoryTracker(store, {
+      format: docxFormat,
+      now: () => ISSUED_AT,
+    })
     const documentId = 'doc_receipt_refusals'
     const v1 = await tracker.saveVersion({
       documentId,
@@ -546,7 +568,10 @@ describe('history receipts', () => {
     const { store, hooks } = createTamperableStore(
       createInMemoryVersionStore({ now: () => TIME_1 }),
     )
-    const tracker = createHistoryTracker(store, { now: () => ISSUED_AT })
+    const tracker = createHistoryTracker(store, {
+      format: docxFormat,
+      now: () => ISSUED_AT,
+    })
     const documentId = 'doc_receipt_snapshot'
     const v1 = await tracker.saveVersion({
       documentId,

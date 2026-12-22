@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 
-import { createInMemoryDocumentPersistenceAdapter } from '@scribo/core'
-
 import { DocumentFormatError } from '../../model'
 import { createHistoryTracker } from '../../tracker'
 import { markdownFormat, parseMarkdown } from './index'
+import { createInMemoryVersionStore } from '../../storage'
 
 const encoder = new TextEncoder()
 
@@ -126,7 +125,7 @@ describe('markdown history tracking', () => {
       '2026-01-02T10:00:00.000Z',
       '2026-01-03T10:00:00.000Z',
     ]
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: () =>
         times[Math.min(tick++, times.length - 1)] ?? '2026-01-01T10:00:00.000Z',
     })

@@ -2,13 +2,14 @@ import { describe, expect, it } from 'bun:test'
 import { createSyntheticDocx } from '@scribo/ooxml'
 import JSZip from 'jszip'
 
-import { buildConformanceCorpusFixture } from '../../ooxml/conformance/corpus-builder'
-import { conformanceCorpusManifest } from '../../ooxml/conformance/corpus-manifest'
+import { corpusDocument } from '../test/corpus'
+import { corpusManifest } from '../test/corpus'
 import { TrackerRefusalError } from './errors'
 import { markdownFormat } from './formats/markdown'
 import type { ReturnedDraftReview } from './returned-draft'
 import { createInMemoryVersionStore } from './storage'
 import { createHistoryTracker } from './tracker'
+import { docxFormat } from './formats/docx/format'
 
 const THEM = 'w:author="Counterparty" w:date="2026-03-01T09:00:00Z"'
 const US = 'w:author="Us" w:date="2026-02-01T09:00:00Z"'
@@ -40,7 +41,7 @@ const LAW = para(run('English law governs this agreement.'))
 
 async function setUp(...versions: Uint8Array[]) {
   const store = createInMemoryVersionStore()
-  const tracker = createHistoryTracker(store)
+  const tracker = createHistoryTracker(store, { format: docxFormat })
   let baseVersionId: string | null = null
   for (const bytes of versions) {
     const meta = await tracker.saveVersion({
@@ -406,10 +407,10 @@ describe('returned draft: the version it came from', () => {
 })
 
 describe('returned draft: sample documents', () => {
-  it.each(conformanceCorpusManifest.map((profile) => profile.id))(
+  it.each(corpusManifest.map((profile) => profile.id))(
     'finds nothing in a repackaged copy of %s',
     async (profileId) => {
-      const bytes = await buildConformanceCorpusFixture(profileId)
+      const bytes = await corpusDocument(profileId)
       const zip = await JSZip.loadAsync(bytes)
       zip.file('docProps/extra.txt', 'x')
       const review = await reviewOf(

@@ -30,7 +30,6 @@ import {
   type VersionComparison,
 } from './compare'
 import { toTrackerRefusalError, TrackerRefusalError } from './errors'
-import { docxFormat } from './formats/docx/format'
 import { sha256Hex } from './hash'
 import type { MilestoneStore } from './milestones'
 import {
@@ -149,7 +148,8 @@ export type HistoryReceiptVerificationResult =
   | { readonly valid: false; readonly refusal: TrackerRefusal }
 
 export type HistoryTrackerOptions = {
-  readonly format?: DocumentFormat
+  /** How to read the documents it keeps, such as `docxFormat`. */
+  readonly format: DocumentFormat
   readonly milestones?: MilestoneStore
   readonly drafts?: DraftStore
   readonly now?: () => string
@@ -280,9 +280,9 @@ async function loadStoreVersions(
 
 export function createHistoryTracker(
   store: VersionStore,
-  options: HistoryTrackerOptions = {},
+  options: HistoryTrackerOptions,
 ): DocumentHistoryTracker {
-  const format = options.format ?? docxFormat
+  const { format } = options
   const milestoneStore = options.milestones
   const draftStore = options.drafts
   const now = options.now ?? (() => new Date().toISOString())

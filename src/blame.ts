@@ -1,7 +1,6 @@
 import { alignParagraphs } from './alignment'
 import { orderVerifiedSnapshots } from './chain'
 import { TrackerRefusalError } from './errors'
-import { docxFormat } from './formats/docx/format'
 import {
   trackedParagraphId,
   type DocumentFormat,
@@ -770,7 +769,7 @@ function undecidableRefusalForChange(
 
 export async function blameVersionChain(
   snapshots: readonly VersionSnapshot[],
-  options: BlameOptions = {},
+  options: BlameOptions & { readonly format: DocumentFormat },
 ): Promise<DocumentBlame> {
   if (snapshots.length === 0) {
     return {
@@ -817,7 +816,7 @@ export async function blameVersionChain(
     string,
     Map<string, readonly ParagraphState[]>
   >()
-  const format = options.format ?? docxFormat
+  const { format } = options
   let versionIndex = 0
 
   for (const snapshot of orderedSnapshots) {

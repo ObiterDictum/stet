@@ -1,19 +1,12 @@
 import { describe, expect, it } from 'bun:test'
-import {
-  DocumentPersistenceError,
-  createInMemoryDocumentPersistenceAdapter,
-} from '@scribo/core'
-import { OoxmlError } from '@scribo/ooxml'
+import { DocumentFormatError } from '../model'
 
 import type { AnchorVerificationResult } from '../anchors'
 import type { BlameOptions, DocumentBlame } from '../blame'
 import type { CompareVersionsOptions, VersionComparison } from '../compare'
 import { TrackerRefusalError } from '../errors'
 import type { HistoryReceipt, Milestone, VersionAnchor } from '../schema'
-import type {
-  VersionMeta as DocumentVersionMeta,
-  VersionStore,
-} from '../storage'
+import type { VersionMeta, VersionStore } from '../storage'
 import {
   createHistoryTracker,
   type AddMilestoneInput,
@@ -26,6 +19,8 @@ import {
   createHistoryTrackerController,
   type HistoryTrackerState,
 } from './use-history-tracker'
+import { createInMemoryVersionStore, VersionStoreError } from '../storage'
+import { docxFormat } from '../formats/docx/format'
 
 const encoder = new TextEncoder()
 const DOCUMENT_ID = 'doc_1'
@@ -48,7 +43,7 @@ function metaOf(
   versionId: string,
   parentVersionId: string | null = null,
   contentHash = CONTENT_HASH,
-): DocumentVersionMeta {
+): VersionMeta {
   return {
     versionId,
     parentVersionId,
@@ -61,7 +56,7 @@ function metaOf(
 }
 
 function listingOf(
-  versions: readonly DocumentVersionMeta[],
+  versions: readonly VersionMeta[],
   milestones: readonly Milestone[] = [],
 ): HistoryListing {
   const rootVersionId = versions[0]?.versionId ?? null
@@ -477,7 +472,7 @@ describe('history tracker controller', () => {
   it('clears an error back to idle when nothing has loaded', async () => {
     const tracker = createFakeTracker({
       listHistory: async () => {
-        throw new DocumentPersistenceError('document_not_found', 'boom')
+        throw new VersionStoreError('document_not_found', 'boom')
       },
     })
     const controller = createHistoryTrackerController({
@@ -531,7 +526,7 @@ describe('history tracker controller', () => {
   })
 
   it('normalises a stale base version refusal and preserves history', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
+    const adapter = createInMemoryVersionStore({
       now: () => '2026-01-01T00:00:00.000Z',
     })
     const first = await adapter.saveVersion({
@@ -547,7 +542,7 @@ describe('history tracker controller', () => {
       reason: 'Edit',
     })
     const controller = createHistoryTrackerController({
-      tracker: createHistoryTracker(adapter),
+      tracker: createHistoryTracker(adapter, { format: docxFormat }),
       documentId: DOCUMENT_ID,
     })
 
@@ -569,7 +564,7 @@ describe('history tracker controller', () => {
   })
 
   it('normalises a missing version refusal', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter()
+    const adapter = createInMemoryVersionStore()
     await adapter.saveVersion({
       documentId: DOCUMENT_ID,
       baseVersionId: null,
@@ -577,7 +572,7 @@ describe('history tracker controller', () => {
       reason: 'Initial',
     })
     const controller = createHistoryTrackerController({
-      tracker: createHistoryTracker(adapter),
+      tracker: createHistoryTracker(adapter, { format: docxFormat }),
       documentId: DOCUMENT_ID,
     })
 
@@ -614,7 +609,7 @@ describe('history tracker controller', () => {
       },
     }
     const controller = createHistoryTrackerController({
-      tracker: createHistoryTracker(adapter),
+      tracker: createHistoryTracker(adapter, { format: docxFormat }),
       documentId: DOCUMENT_ID,
     })
 
@@ -632,7 +627,7 @@ describe('history tracker controller', () => {
   it('normalises a raw persistence error thrown by the tracker', async () => {
     const tracker = createFakeTracker({
       compareVersions: async () => {
-        throw new DocumentPersistenceError(
+        throw new VersionStoreError(
           'stale_base_version',
           'The base version is stale.',
         )
@@ -650,10 +645,10 @@ describe('history tracker controller', () => {
     })
   })
 
-  it('normalises a raw OOXML error thrown by the tracker', async () => {
+  it('normalises a raw format error thrown by the tracker', async () => {
     const tracker = createFakeTracker({
       compareVersions: async () => {
-        throw new OoxmlError('invalid-package')
+        throw new DocumentFormatError('Broken.', { code: 'invalid-package' })
       },
     })
     const controller = createHistoryTrackerController({

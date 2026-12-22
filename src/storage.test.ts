@@ -1,13 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 
-import type { DocumentVersionLineage } from '@scribo/contracts'
-import { createInMemoryDocumentPersistenceAdapter } from '@scribo/core'
-
 import {
   createInMemoryVersionStore,
   isVersionStoreErrorLike,
   VersionStoreError,
-  type VersionStore,
   type VersionStoreErrorCode,
 } from './storage'
 
@@ -175,7 +171,7 @@ describe('in-memory version store', () => {
   it('isolates stored snapshots from caller mutations', async () => {
     const store = createInMemoryVersionStore()
     const original = new Uint8Array([1, 2, 3, 4])
-    const lineage: DocumentVersionLineage = {
+    const lineage = {
       version: 1,
       baseVersionId: 'ver_0',
       versionId: 'ver_1',
@@ -213,9 +209,7 @@ describe('in-memory version store', () => {
     })
 
     loaded.bytes[1] = 77
-    ;(
-      loaded.meta.lineage as DocumentVersionLineage | undefined
-    )?.acceptedOperations.push(42)
+    ;(loaded.meta.lineage as typeof lineage).acceptedOperations.push(42)
     Object.assign(loaded.meta, { reason: 'tampered' })
     const listed = await store.listVersions('doc_1')
     Object.assign(listed[0]!, { reason: 'also tampered' })
@@ -441,38 +435,6 @@ describe('in-memory version store', () => {
     expect(second.contentHash).toBe('custom-2')
     expect(second.authorId).toBe('usr_override')
     expect(second.authorName).toBe('Override Author')
-  })
-
-  it('is structurally compatible with the Scribo persistence adapter', async () => {
-    const adapter = createInMemoryDocumentPersistenceAdapter({
-      now: () => '2026-01-01T12:00:00.000Z',
-    })
-    const store: VersionStore = adapter
-
-    const saved = await store.saveVersion({
-      documentId: 'doc_1',
-      baseVersionId: null,
-      bytes: bytesOf('one'),
-      reason: 'Initial',
-    })
-    expect(saved.versionId).toBe('ver_1')
-    expect([...(await store.loadVersion('doc_1')).bytes]).toEqual([
-      ...bytesOf('one'),
-    ])
-    expect(
-      (await store.listVersions('doc_1')).map((meta) => meta.versionId),
-    ).toEqual(['ver_1'])
-
-    let refusal: unknown
-    try {
-      await store.loadVersion('missing_doc')
-    } catch (error) {
-      refusal = error
-    }
-    expect(isVersionStoreErrorLike(refusal)).toBe(true)
-    expect((refusal as { readonly code: string }).code).toBe(
-      'document_not_found',
-    )
   })
 
   it('recognises storage errors by type and by error code', () => {

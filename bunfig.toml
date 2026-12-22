@@ -1,4 +1,0 @@
-# Root test preload for bare `bun test` runs. Per-package scripts pass
-# --preload explicitly too (bunfig is only read from the cwd).
-[test]
-preload = ["./scripts/test/vitest-compat.ts"]

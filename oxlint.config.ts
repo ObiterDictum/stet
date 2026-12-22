@@ -42,18 +42,4 @@ export default defineConfig({
     '.roo/**',
     '.windsurf/**',
   ],
-  overrides: [
-    {
-      files: ['scripts/test/vitest-compat.ts'],
-      rules: {
-        'typescript/no-explicit-any': 'off',
-      },
-    },
-    {
-      files: ['packages/ooxml/src/**', 'packages/core/src/**'],
-      rules: {
-        'import/no-cycle': 'off',
-      },
-    },
-  ],
 })

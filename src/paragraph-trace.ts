@@ -1,7 +1,6 @@
 import { alignIdentical, alignParagraphs } from './alignment'
 import { orderVerifiedSnapshots } from './chain'
 import { TrackerRefusalError } from './errors'
-import { docxFormat } from './formats/docx/format'
 import {
   trackedParagraphId,
   type DocumentFormat,
@@ -162,9 +161,9 @@ function traceStory(input: {
 
 async function traceVersions(
   snapshots: readonly VersionSnapshot[],
-  options: TraceOptions,
+  options: Required<TraceOptions>,
 ): Promise<readonly TracedVersion[]> {
-  const format = options.format ?? docxFormat
+  const { format } = options
   const versions: TracedVersion[] = []
   const known = new Map<string, Map<string, Traced>>()
   for (const snapshot of await orderVerifiedSnapshots(snapshots)) {
@@ -203,7 +202,7 @@ const paragraphsOf = (version: TracedVersion): readonly TracedParagraph[] =>
 /** What each paragraph of the last of these versions has been until then. */
 export async function traceVersionChain(
   snapshots: readonly VersionSnapshot[],
-  options: TraceOptions = {},
+  options: Required<TraceOptions>,
 ): Promise<ParagraphTrace> {
   const latest = (await traceVersions(snapshots, options)).at(-1)
   return {
@@ -221,7 +220,7 @@ export async function followInVersionChain(
     readonly storyPartName?: string
     readonly toVersionId: string
   },
-  options: TraceOptions = {},
+  options: Required<TraceOptions>,
 ): Promise<FollowedParagraph> {
   const versions = await traceVersions(snapshots, options)
   const at = (versionId: string) => {

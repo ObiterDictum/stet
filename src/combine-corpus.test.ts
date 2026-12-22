@@ -6,8 +6,8 @@ import {
   type OoxmlDocument,
 } from '@scribo/ooxml'
 
-import { buildConformanceCorpusFixture } from '../../ooxml/conformance/corpus-builder'
-import { conformanceCorpusManifest } from '../../ooxml/conformance/corpus-manifest'
+import { corpusDocument } from '../test/corpus'
+import { corpusManifest } from '../test/corpus'
 import { alignDrafts } from './combine-drafts'
 import { docxFormat } from './formats/docx/format'
 
@@ -56,9 +56,9 @@ const combine = async (
 }
 
 describe('combining the documents of the corpus', () => {
-  for (const { id } of conformanceCorpusManifest) {
+  for (const { id } of corpusManifest) {
     it(id, async () => {
-      const base = await buildConformanceCorpusFixture(id)
+      const base = await corpusDocument(id)
       const [ours, theirs] = await Promise.all([
         edited(base, 0, 'OURS'),
         edited(base, 1, 'THEIRS'),

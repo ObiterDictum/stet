@@ -10,6 +10,7 @@ import {
 import type { DocumentFormat } from './model'
 import { createInMemoryVersionStore } from './storage'
 import { createHistoryTracker } from './tracker'
+import { docxFormat } from './formats/docx/format'
 
 const documentId = 'doc'
 /** One paragraph a line, after its id if it has one: `a1|Payment is due.` */
@@ -213,7 +214,9 @@ describe('following a paragraph through the history', () => {
   })
 
   it('works on Word files', async () => {
-    const tracker = createHistoryTracker(createInMemoryVersionStore())
+    const tracker = createHistoryTracker(createInMemoryVersionStore(), {
+      format: docxFormat,
+    })
     const document = await parseDocx(
       await createSyntheticDocx([{ text: pay }, { text: deliver }]),
     )

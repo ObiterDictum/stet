@@ -8,7 +8,6 @@ import {
 import { verifySnapshotIntegrity } from './chain'
 import { clauseNumber } from './clause-number'
 import { TrackerRefusalError } from './errors'
-import { docxFormat } from './formats/docx/format'
 import {
   trackedParagraphId,
   type DocumentFormat,
@@ -832,11 +831,11 @@ export function compareDocuments(
 export async function compareVersionSnapshots(
   fromSnapshot: VersionSnapshot,
   toSnapshot: VersionSnapshot,
-  options: CompareVersionsOptions = {},
+  options: CompareVersionsOptions & { readonly format: DocumentFormat },
 ): Promise<VersionComparison> {
   await verifySnapshotIntegrity(fromSnapshot)
   await verifySnapshotIntegrity(toSnapshot)
-  const format = options.format ?? docxFormat
+  const { format } = options
   const byteIdentical = sameBytes(fromSnapshot.bytes, toSnapshot.bytes)
   const fromDocument = await readSnapshotDocument(fromSnapshot, format)
   const toDocument = byteIdentical
