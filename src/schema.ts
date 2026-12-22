@@ -90,6 +90,16 @@ export const historyReceiptSchema = z
   .strict()
 export type HistoryReceipt = z.infer<typeof historyReceiptSchema>
 
+/** Proof that the holder of a key saved something. See `confirmations.ts`. */
+export const confirmationSchema = z
+  .object({
+    /** The method, a colon, and the public key in base64. */
+    key: z.string().regex(/^[a-z0-9-]{1,40}:[A-Za-z0-9+/]{1,10000}={0,2}$/),
+    signature: z.string().regex(/^[A-Za-z0-9+/]{1,20000}={0,2}$/),
+  })
+  .strict()
+export type Confirmation = z.infer<typeof confirmationSchema>
+
 /**
  * A named, append-only marker on a document version. The embedded receipt
  * records the history digest at the version when the milestone was added.
@@ -106,6 +116,7 @@ export const milestoneSchema = z
     authorName: z.string().min(1).max(1_000),
     createdAt: z.string().datetime({ offset: true }),
     receipt: historyReceiptSchema,
+    confirmation: confirmationSchema.optional(),
   })
   .strict()
 export type Milestone = z.infer<typeof milestoneSchema>
@@ -163,6 +174,7 @@ export const documentVersionMetaSchema = z
     versionNumber: z.number().int().positive().optional(),
     restoredFromVersionId: trackerIdSchema.optional(),
     leftOutBefore: leftOutVersionsSchema.optional(),
+    confirmation: confirmationSchema.optional(),
   })
   .strict()
 export type DocumentVersionMetaWire = z.infer<typeof documentVersionMetaSchema>
@@ -199,6 +211,10 @@ export const trackerRefusalCodeSchema = z.enum([
   'already_encrypted',
   'not_encrypted',
   'backup_unavailable',
+  'confirmation_mismatch',
+  'password_needed',
+  'wrong_password',
+  'password_too_short',
 ])
 export type TrackerRefusalCode = z.infer<typeof trackerRefusalCodeSchema>
 

@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 import { TrackerRefusalError } from './errors'
 import { sha256Hex } from './hash'
-import { collectHistory, type DocumentHistory } from './history-file'
+import { collectHistory } from './history-file'
 import type { DocumentLibrary } from './library'
 import { damaged, encodeRecord, type LibraryFiles } from './library-files'
 import { isSealed } from './seal'
@@ -68,6 +68,7 @@ export const BACKUP_NAME = /^Stet backup [0-9a-f]{8}$/
 const HOME = /^documents\/([0-9a-f]{32})\//
 const COPY = /^([0-9a-f]{32})\.[0-9a-f]{16}$/
 const NUMBERED = /^[1-9]\d*\.json$/
+const HASHED = /^[0-9a-f]{32}\.json$/
 
 const settingsSchema = z.object({
   folder: z.string().min(1).max(10_000),
@@ -172,7 +173,7 @@ export function createBackup(options: {
   isEncrypted(): Promise<boolean>
   /** Opens other files that have the key of this library. */
   openWithSameKey(files: LibraryFiles): Promise<DocumentLibrary>
-  addHistory(history: DocumentHistory): Promise<void>
+  addHistory: DocumentLibrary['addHistory']
 }) {
   const { kept, files, places, now } = options
   const changed = new Set<string>()
@@ -241,10 +242,14 @@ export function createBackup(options: {
     const content = (await kept.list(`${from}/content`)).filter((file) =>
       /^[0-9a-f]{64}$/.test(file),
     )
+    const sent = (await kept.list(`${from}/sent`)).filter((file) =>
+      HASHED.test(file),
+    )
     let isWhole = true
     for (const [folder, names] of [
       ['content', content],
       ['milestones', milestones],
+      ['sent', sent],
       // The first version last, as a document is not there until it is.
       ['versions', versions],
     ] as const) {
@@ -329,7 +334,16 @@ export function createBackup(options: {
           await target.replace(path, content)
         }
       }
-      await copy(target, 'person.json', 'person.json')
+      const people = (await kept.list('people')).filter((file) =>
+        HASHED.test(file),
+      )
+      for (const path of [
+        'person.json',
+        'confirmation-key.json',
+        ...people.map((file) => `people/${file}`),
+      ]) {
+        await copy(target, path, path)
+      }
       for (const home of homes) await backUpDocument(target, home)
       await backUpDeletions(target)
       const completedAt = now()
@@ -440,7 +454,9 @@ export function createBackup(options: {
         const view = await options.openWithSameKey(viewCopies(target, [key]))
         const [document] = (await view.listDocuments()).documents
         if (!document) throw damaged(`documents/${key}`)
-        await options.addHistory(await collectHistory(view, document))
+        await options.addHistory(await collectHistory(view, document), {
+          sent: await view.sent.listSent(document.documentId),
+        })
         // It has been added anew, so back that up before the old copy goes.
         await backUpDocument(target, homeOfCopy(key)!)
         await forget(target, key)

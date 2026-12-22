@@ -1,4 +1,4 @@
-# The library, version 2
+# The library, version 3
 
 A library is where documents and their histories live. Every app that works with
 a document uses the same one, so that the document has one history whichever app
@@ -38,8 +38,31 @@ const tracker = createHistoryTracker(library.store, {
 | `removeDocument(documentId)`    | Forgets a document and all its versions                      |
 | `addHistory(history)`           | Adds a document with its history; `document_exists` if there |
 | `currentPerson()`               | Who is using it, or `null`                                   |
+| `listPeople()`                  | Whose keys it has seen, and your own                         |
+| `sent`                          | Who documents were sent to                                   |
 
 Whoever `currentPerson` names is the author of a version saved without one.
+
+### Confirming what you save
+
+An encrypted library has a private key for whoever uses it, made when it is first
+needed. It confirms each version and milestone that they save in their own name.
+Those saved in another name are not confirmed. A library that is not encrypted
+confirms nothing, as anyone who copied it would have the key. If the key or an earlier
+record is damaged, a version is still saved, but not confirmed.
+
+`checkConfirmations` says what is confirmed and by which key. What that proves is
+described [with the file](history-file.md#what-the-checks-prove). `listPeople` has
+the keys that came with documents added before, the name each first used, and
+whether it is one of your own. Compare before calling `addHistory`: a name that you
+know with a key that you do not is worth pointing out.
+
+### What was sent
+
+`sent.addSent(record)` records who a document went to, which versions were in it,
+and the SHA-256 of the file. `findSent` finds the record by that, or by a random id
+that the app put in the file, when it comes back. `collectHistory` and
+`writeHistoryFile` never include these records.
 
 Apps do not wait for each other. Of two that save at once, one succeeds and the
 other gets `stale_base_version`, as when it had been out of date all along.
@@ -55,8 +78,11 @@ hosted library has to:
 - take the author from the person's account, not from what an app sends;
 - make checking for the latest version and adding the next one a single step;
 - never change or renumber a saved version, and record all of `VersionMeta`,
-  including `leftOutBefore` and unknown `lineage` fields, as they are part of what
-  receipts cover;
+  including `leftOutBefore`, `confirmation` and unknown `lineage` fields, as they are
+  part of what is checked;
+- refuse versions and milestones whose confirmation does not fit, and keep each
+  person's private key where only they can use it, or confirm nothing;
+- show records of sending only to those who may see the document;
 - decide how long to keep things, and keep backups.
 
 [`test/library-rules.ts`](../test/library-rules.ts) holds the tests that every
@@ -75,15 +101,22 @@ backup-settings.json            {"folder": …, "name": …} if it is backed up
 backup-done.json                {"name": …, "completedAt": …}
 deleted/<copy>.json             {"deletedAt": …}, see [Backups](#backups)
 person.json                     {"id": …, "name": …}
+confirmation-key.json           {"key": …, "privateKey": …, "createdAt": …}
+people/<key>.json               {"key": …, "name": …, "firstSeenAt": …, "isYou": …}
 documents/<key>/document.json   {"documentId": …, "title": …, "fileExtension": …}
 documents/<key>/versions/1.json what is recorded about a version
 documents/<key>/content/<hash>  the document as saved, named by its SHA-256
 documents/<key>/milestones/1.json
+documents/<key>/sent/<key>.json who it was sent to
 documents/<key>/draft.json      if it is a separate draft of another
 ```
 
-- `<key>` is the first 32 hex digits of the SHA-256 of the document's id. Ids can
-  come from somebody else's file, so none is used as a path.
+- `<key>` is the first 32 hex digits of the SHA-256 of the id of the document or
+  record, or of the person's key. Ids can come from somebody else's file, so none is
+  used as a path.
+- `privateKey` is PKCS #8 in base64. It is only there once the library is encrypted.
+- `formatVersion` becomes 3 with the first confirmation or record of sending. Older
+  versions of Stet then refuse the library.
 - The records have the same fields as in a [history file](history-file.md).
 - Versions and milestones are numbered from 1 with none missing.
 - A document is there once `versions/1.json` is. Content is written before the
@@ -142,8 +175,8 @@ those, and any documents saved outside the library.
 
 ### How files are encrypted
 
-`library.json` then has `"formatVersion": 2`, which older versions of Stet refuse,
-and `isFullyEncrypted`. Only while that is `false` may a file still be unencrypted.
+`library.json` then has `"formatVersion": 2` or more, which the first versions of
+Stet refuse, and `isFullyEncrypted`. Only while that is `false` may a file still be unencrypted.
 `encryption.json` has:
 
 | Field       | What it is                                                           |
@@ -202,12 +235,15 @@ it, and leaves alone those that are there already. It encrypts the library with 
 same code first if it is not encrypted. The result says what was incomplete or
 missing, as a synced folder may not have arrived in full. It can then be done again.
 
+What was sent comes back with each document. The library also takes on the person and
+their key, unless it has its own. It then keeps its own and lists the other as yours.
+
 ### How it is laid out
 
 ```
 Stet backup <8 hex digits>/
   backup.json                   {"format": "stet-backup", "formatVersion": 1, …}
-  library.json, encryption.json, person.json
+  library.json, encryption.json, person.json, confirmation-key.json, people/…
   documents/<copy>/…            as in the library
   documents/<copy>/backup.json  {"updatedAt": …, "versions": …, "milestones": …}
   deleted/<copy>.json

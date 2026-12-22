@@ -4,6 +4,13 @@ export * from './model'
 export * from './storage'
 export * from './canonical-json'
 export * from './receipts'
+export {
+  checkConfirmations,
+  type CheckedConfirmations,
+  type ConfirmationState,
+} from './confirmations'
+export type { KnownPerson, Person } from './identity'
+export * from './sent'
 export * from './milestones'
 export * from './chain'
 export * from './compare'
@@ -31,5 +38,10 @@ export {
   type LibraryBackup,
 } from './backup'
 export * from './restore-backup'
-export { createRecoveryCode, isWellFormedRecoveryCode } from './recovery-code'
+export { protectHistoryFile } from './protected-file'
+export {
+  createFilePassword,
+  createRecoveryCode,
+  isWellFormedRecoveryCode,
+} from './recovery-code'
 export * from './tracker'

@@ -6,6 +6,7 @@ import {
   orderVerifiedSnapshots,
   verifySnapshotIntegrity,
 } from './chain'
+import { checkConfirmations } from './confirmations'
 import {
   createInMemoryDraftStore,
   type DraftStore,
@@ -13,6 +14,7 @@ import {
 } from './drafts'
 import { TrackerRefusalError } from './errors'
 import { createInMemoryMilestoneStore, type MilestoneStore } from './milestones'
+import { openProtected, PROTECTED, PROTECTION } from './protected-file'
 import {
   historyDigestEntry,
   historyPositions,
@@ -37,7 +39,7 @@ import {
 export const HISTORY_FILE_EXTENSION = 'stet'
 export const HISTORY_FILE_MEDIA_TYPE = 'application/vnd.stet.history+zip'
 export const HISTORY_FILE_FORMAT = 'stet-history'
-export const HISTORY_FILE_VERSION = 1
+export const HISTORY_FILE_VERSION = 2
 
 const MANIFEST = 'history.json'
 const READ_ME = 'README.txt'
@@ -60,7 +62,7 @@ export type DocumentHistory = {
 const manifestSchema = z
   .object({
     format: z.literal(HISTORY_FILE_FORMAT),
-    formatVersion: z.literal(HISTORY_FILE_VERSION),
+    formatVersion: z.union([z.literal(1), z.literal(HISTORY_FILE_VERSION)]),
     document: z
       .object({
         id: z.string().min(1).max(255),
@@ -80,8 +82,19 @@ const manifestSchema = z
     milestones: z.array(milestoneSchema),
     draftOf: separateDraftSchema.nullable(),
     historyDigest: versionHashSchema,
+    /** Anything else, by name. A file has to make sense without it. */
+    extensions: z.record(z.string(), z.unknown()).optional(),
   })
   .strict()
+  .refine(
+    ({ formatVersion, extensions, versions, milestones }) =>
+      formatVersion > 1 ||
+      (extensions === undefined &&
+        [...versions, ...milestones].every(
+          ({ confirmation }) => confirmation === undefined,
+        )),
+    { message: 'Version 1 has no confirmations or extensions.' },
+  )
 type Manifest = z.infer<typeof manifestSchema>
 
 function invalid(message: string, versionId?: string): TrackerRefusalError {
@@ -201,6 +214,11 @@ export type HistoryFileOptions = {
   readonly maxBytes?: number
 }
 
+export type ReadHistoryFileOptions = HistoryFileOptions & {
+  /** For a file made with `protectHistoryFile`. */
+  readonly password?: string
+}
+
 /**
  * Puts a document and its history in one file. The same history always gives
  * the same bytes. Refuses a history that does not check out.
@@ -213,6 +231,7 @@ export async function writeHistoryFile(
   const versions = ordered.map(({ meta }) => ({
     ...historyDigestEntry(meta),
     ...(meta.leftOutBefore ? { leftOutBefore: meta.leftOutBefore } : {}),
+    ...(meta.confirmation ? { confirmation: meta.confirmation } : {}),
   }))
   const positions = await historyPositions(versions)
   if (versions.length === 0) throw invalid('The history has no versions.')
@@ -231,6 +250,7 @@ export async function writeHistoryFile(
   })
   await locate(manifest.versions)
   await checkMilestones(manifest)
+  await checkConfirmations({ ...manifest, documentId: history.documentId })
 
   const files: Record<string, Uint8Array> = {
     [READ_ME]: strToU8(describe(manifest, positions)),
@@ -252,7 +272,12 @@ function unpack(bytes: Uint8Array, maxBytes: number) {
   try {
     return unzipSync(bytes, {
       filter({ name, originalSize }) {
-        if (name !== MANIFEST && !name.startsWith('versions/')) return false
+        if (
+          ![MANIFEST, PROTECTION, PROTECTED].includes(name) &&
+          !name.startsWith('versions/')
+        ) {
+          return false
+        }
         // Which of two a reader took would be up to the reader.
         if (sizes.has(name)) throw invalid(`${name} appears more than once.`)
         sizes.set(name, originalSize)
@@ -288,13 +313,22 @@ function readManifest(bytes: Uint8Array): Manifest {
 /**
  * Reads a history file and checks all of it: every version against its hash,
  * the order they were saved in, and each milestone against the history it was
- * recorded on. Throws a `TrackerRefusalError` if anything disagrees.
+ * recorded on. Throws a `TrackerRefusalError` if anything disagrees, or with
+ * `password_needed` or `wrong_password` if it is protected.
  */
 export async function readHistoryFile(
   bytes: Uint8Array,
-  options: HistoryFileOptions = {},
+  options: ReadHistoryFileOptions = {},
 ): Promise<DocumentHistory> {
-  const files = unpack(bytes, options.maxBytes ?? DEFAULT_MAX_BYTES)
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
+  let files = unpack(bytes, maxBytes)
+  const protection = files[PROTECTION]
+  if (protection) {
+    files = unpack(
+      await openProtected(protection, files[PROTECTED], options.password),
+      maxBytes,
+    )
+  }
   const record = files[MANIFEST]
   if (!record) throw invalid('This is not a history file.')
   const manifest = readManifest(record)
@@ -312,6 +346,7 @@ export async function readHistoryFile(
     )
   }
   await checkMilestones(manifest)
+  await checkConfirmations({ ...manifest, documentId: document.id })
 
   const snapshots: VersionSnapshot[] = []
   for (const [index, meta] of versions.entries()) {

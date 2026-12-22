@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
+import { canonicalJson } from './canonical-json'
 import { orderVerifiedSnapshots } from './chain'
+import { checkConfirmations } from './confirmations'
 import { createBackup, type BackupPlaces, type LibraryBackup } from './backup'
 import type { DraftStore, SeparateDraft } from './drafts'
 import { TrackerRefusalError } from './errors'
@@ -11,12 +13,23 @@ import {
   type LibraryEncryption,
   type OpenFilesOptions,
 } from './library-encryption'
+import {
+  createIdentity,
+  keepIdentity,
+  NOBODY,
+  type Identity,
+  type KnownPerson,
+  type Person,
+} from './identity'
 import { damaged, encodeRecord, type LibraryFiles } from './library-files'
 import type { MilestoneStore } from './milestones'
+import { nextHistoryPosition, type HistoryPosition } from './receipts'
+import { sentRecordSchema, type SentRecord, type SentStore } from './sent'
 import {
   documentVersionMetaSchema,
   milestoneSchema,
   separateDraftSchema,
+  type Confirmation,
   type Milestone,
 } from './schema'
 import {
@@ -25,13 +38,6 @@ import {
   type VersionSnapshot,
   type VersionStore,
 } from './storage'
-
-/** Whoever is using a library, to be named as the author of what they save. */
-export type Person = {
-  /** Stays the same when the name changes. */
-  readonly id: string
-  readonly name: string
-}
 
 export type LibraryDocument = {
   readonly documentId: string
@@ -59,6 +65,8 @@ export interface DocumentLibrary {
   readonly store: VersionStore
   readonly milestones: MilestoneStore
   readonly drafts: DraftStore
+  /** Who documents were sent to. Never part of a history or its file. */
+  readonly sent: SentStore
   listDocuments(): Promise<LibraryListing>
   /** `null` if the library does not have it. */
   findDocument(documentId: string): Promise<LibraryDocument | null>
@@ -67,9 +75,17 @@ export interface DocumentLibrary {
   /** Forgets a document with all its versions. */
   removeDocument(documentId: string): Promise<void>
   /** Adds a document that the library does not have, with its whole history. */
-  addHistory(history: DocumentHistory): Promise<void>
+  addHistory(
+    history: DocumentHistory,
+    options?: { readonly sent?: readonly SentRecord[] },
+  ): Promise<void>
   /** Nobody, until they have said who they are. */
   currentPerson(): Promise<Person | null>
+  /**
+   * Whose keys have confirmed something in a document that was added, and your
+   * own. Ask before adding one, as its keys are remembered from then on.
+   */
+  listPeople(): Promise<readonly KnownPerson[]>
 }
 
 export type LibraryOptions = OpenFilesOptions & {
@@ -95,12 +111,6 @@ const documentSchema = z
     fileExtension: z.string().regex(/^[a-z0-9]{0,16}$/),
   })
   .strict()
-const personSchema = z
-  .object({
-    id: z.string().min(1).max(255),
-    name: z.string().trim().min(1).max(1_000),
-  })
-  .strict()
 
 /** Opens the library kept in these files, or starts one. */
 export async function openLibrary(
@@ -124,9 +134,16 @@ export async function openLibrary(
           forget: async () => undefined,
         },
       }),
-    addHistory: async (history) => addHistory(history),
+    addHistory: async (history, more) => addHistory(history, more),
   })
   const files = watch(opened.files)
+  const identity: Identity = createIdentity({
+    files,
+    now,
+    isEncrypted: encryption.isEncrypted,
+    beforeConfirming: opened.requireNewer,
+  })
+  const { currentPerson, listPeople, setPersonName } = identity
   // Not a count: apps and people working apart must not reuse an id.
   const nextVersionId =
     options.nextVersionId ?? (() => `ver_${globalThis.crypto.randomUUID()}`)
@@ -235,6 +252,44 @@ export async function openLibrary(
     return bytes
   }
 
+  /** The last place worked out in each document, and which file that was. */
+  const places = new Map<string, HistoryPosition & { readonly file: number }>()
+
+  /** The place of the last of `total` versions, without reading them all. */
+  async function lastPosition(home: string, total: number) {
+    const known = places.get(home)
+    // Versions never change, but the document may have been removed since.
+    const isStill =
+      known !== undefined &&
+      known.file <= total &&
+      canonicalJson(await readMeta(home, known.file)) ===
+        canonicalJson(known.meta)
+    let last = isStill ? known : undefined
+    for (let file = (last?.file ?? 0) + 1; file <= total; file += 1) {
+      last = {
+        ...(await nextHistoryPosition(last, await readMeta(home, file))),
+        file,
+      }
+    }
+    if (last) places.set(home, last)
+    return last
+  }
+
+  /** Work is saved unconfirmed rather than not at all if a file is damaged. */
+  async function confirm(make: () => Promise<Confirmation | undefined>) {
+    try {
+      return await make()
+    } catch (error) {
+      if (
+        error instanceof TrackerRefusalError &&
+        error.code === 'integrity_mismatch'
+      ) {
+        return undefined
+      }
+      throw error
+    }
+  }
+
   /** Clears what was left by something that stopped halfway. */
   async function clearUnfinished(home: string) {
     if ((await files.list(home)).length > 0 && !(await exists(home))) {
@@ -270,19 +325,32 @@ export async function openLibrary(
     const contentHash = await sha256Hex(bytes)
     const isNamed =
       input.authorId !== undefined || input.authorName !== undefined
-    const person = isNamed ? null : await currentPerson()
-    const meta: VersionMeta = {
+    const person = isNamed ? null : ((await currentPerson()) ?? NOBODY)
+    const unconfirmed: VersionMeta = {
       versionId: nextVersionId(),
       parentVersionId: latest,
       contentHash,
-      authorId: input.authorId ?? person?.id ?? 'local-user',
-      authorName: input.authorName ?? person?.name ?? 'Local user',
+      authorId: input.authorId ?? person?.id ?? NOBODY.id,
+      authorName: input.authorName ?? person?.name ?? NOBODY.name,
       createdAt: now(),
       reason: input.reason,
       ...(input.lineage === undefined ? {} : { lineage: input.lineage }),
       ...(input.restoredFromVersionId === undefined
         ? {}
         : { restoredFromVersionId: input.restoredFromVersionId }),
+    }
+    const confirmation = await confirm(async () => {
+      const confirmer = await identity.confirmerFor(unconfirmed)
+      if (!confirmer) return undefined
+      const last = await lastPosition(home, total)
+      return confirmer.confirmVersion(
+        documentId,
+        await nextHistoryPosition(last, unconfirmed),
+      )
+    })
+    const meta: VersionMeta = {
+      ...unconfirmed,
+      ...(confirmation ? { confirmation } : {}),
     }
     const record = encodeRecord(documentVersionMetaSchema.parse(meta))
     await keepContent(home, contentHash, bytes)
@@ -338,15 +406,25 @@ export async function openLibrary(
         }),
       )
     },
-    async addMilestone(milestone) {
-      const home = await homeOf(milestone.documentId)
-      if (!(await exists(home))) throw notFound(milestone.documentId)
+    async addMilestone(added) {
+      const home = await homeOf(added.documentId)
+      if (!(await exists(home))) throw notFound(added.documentId)
+      const unconfirmed = milestoneSchema.parse(added)
+      const confirmation = await confirm(async () =>
+        (await identity.confirmerFor(unconfirmed))?.confirmMilestone(
+          unconfirmed,
+        ),
+      )
+      const milestone: Milestone = {
+        ...unconfirmed,
+        ...(confirmation ? { confirmation } : {}),
+      }
       const folder = `${home}/milestones`
       const record = encodeRecord(milestoneSchema.parse(milestone))
       let number = (await count(folder)) + 1
       while (!(await files.create(`${folder}/${String(number)}.json`, record)))
         number += 1
-      return structuredClone(milestone)
+      return milestone
     },
   }
 
@@ -378,11 +456,67 @@ export async function openLibrary(
     },
   }
 
-  async function currentPerson(): Promise<Person | null> {
-    return readJson('person.json', personSchema)
+  const sentPath = async (home: string, { id }: SentRecord) =>
+    `${home}/sent/${(await sha256Hex(new TextEncoder().encode(id))).slice(0, 32)}.json`
+
+  async function readSent(home: string): Promise<readonly SentRecord[]> {
+    const names = await files.list(`${home}/sent`)
+    const records = await Promise.all(
+      names
+        .filter((name) => name.endsWith('.json'))
+        .map((name) => readJson(`${home}/sent/${name}`, sentRecordSchema)),
+    )
+    return records
+      .filter((record) => record !== null)
+      .sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt))
   }
 
-  async function addHistory(history: DocumentHistory): Promise<void> {
+  const sent: SentStore = {
+    async listSent(documentId) {
+      const home = await homeOf(documentId)
+      if (!(await exists(home))) throw notFound(documentId)
+      return readSent(home)
+    },
+    async addSent(added) {
+      const record = sentRecordSchema.parse(added)
+      const home = await homeOf(record.documentId)
+      const known = new Set(
+        (await readAllMeta(record.documentId, home)).map(
+          ({ versionId }) => versionId,
+        ),
+      )
+      const missing = record.versionIds.find((id) => !known.has(id))
+      if (missing !== undefined) {
+        throw new VersionStoreError(
+          'version_not_found',
+          `Version ${missing} was not found for document ${record.documentId}.`,
+        )
+      }
+      await opened.requireNewer()
+      await files.create(await sentPath(home, record), encodeRecord(record))
+    },
+    async findSent({ fileHash, fileId }) {
+      const homes = await files.list('documents')
+      const all = await Promise.all(
+        homes.map(async (name) => {
+          const home = `documents/${name}`
+          return (await exists(home)) ? readSent(home) : []
+        }),
+      )
+      return all
+        .flat()
+        .filter(
+          (record) =>
+            (fileHash !== undefined && record.fileHash === fileHash) ||
+            (fileId !== undefined && record.fileId === fileId),
+        )
+    },
+  }
+
+  async function addHistory(
+    history: DocumentHistory,
+    more: { readonly sent?: readonly SentRecord[] } = {},
+  ): Promise<void> {
     const { documentId, title, fileExtension } = history
     const home = await homeOf(documentId)
     const taken = () =>
@@ -402,6 +536,24 @@ export async function openLibrary(
     const records = versions.map(({ meta }) =>
       encodeRecord(documentVersionMetaSchema.parse(meta)),
     )
+    const sendings = (more.sent ?? []).map((record) =>
+      sentRecordSchema.parse(record),
+    )
+    if (sendings.some((record) => record.documentId !== documentId)) {
+      throw new TypeError('What was sent is another document.')
+    }
+    const metas = versions.map(({ meta }) => meta)
+    const checked = await checkConfirmations({
+      documentId,
+      versions: metas,
+      milestones: marks,
+    })
+    if (
+      sendings.length > 0 ||
+      [...metas, ...marks].some(({ confirmation }) => confirmation)
+    ) {
+      await opened.requireNewer()
+    }
 
     await clearUnfinished(home)
     await files.replace(`${home}/document.json`, encodeRecord(about))
@@ -417,6 +569,10 @@ export async function openLibrary(
         encodeRecord(milestone),
       )
     }
+    for (const record of sendings) {
+      await files.replace(await sentPath(home, record), encodeRecord(record))
+    }
+    await identity.meetAll(checked, metas, marks)
     // The first version last, as the document is not there until it is.
     for (let index = versions.length - 1; index >= 0; index -= 1) {
       const { meta, bytes } = versions[index]!
@@ -426,22 +582,16 @@ export async function openLibrary(
     }
   }
 
-  return {
+  const library: OwnLibrary = {
     ...encryption,
     backup,
     store,
     milestones,
     drafts,
+    sent,
     currentPerson,
-
-    async setPersonName(name) {
-      const { id } = (await currentPerson()) ?? {
-        id: `person_${globalThis.crypto.randomUUID()}`,
-      }
-      const person = personSchema.parse({ id, name })
-      await files.replace('person.json', encodeRecord(person))
-      return person
-    },
+    listPeople,
+    setPersonName,
 
     async listDocuments() {
       const documents: LibraryDocument[] = []
@@ -497,4 +647,6 @@ export async function openLibrary(
 
     addHistory,
   }
+  keepIdentity(library, identity)
+  return library
 }

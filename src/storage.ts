@@ -1,5 +1,5 @@
 import { sha256Hex } from './hash'
-import type { LeftOutVersions, VersionLineage } from './schema'
+import type { Confirmation, LeftOutVersions, VersionLineage } from './schema'
 
 export type VersionStoreErrorCode =
   'document_not_found' | 'version_not_found' | 'stale_base_version'
@@ -20,6 +20,8 @@ export interface VersionMeta {
    * this one. `parentVersionId` then names one that is not here.
    */
   readonly leftOutBefore?: LeftOutVersions
+  /** Not checked yet: see `checkConfirmations`. */
+  readonly confirmation?: Confirmation
 }
 
 /** A version's metadata paired with its immutable document bytes. */
