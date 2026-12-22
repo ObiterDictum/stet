@@ -693,7 +693,10 @@ that changed it, and unchanged sentences carry forward their prior attribution
 where sentence identity allows. Equally good similarity candidates are left
 unmatched and produce `ambiguous_identity`; other ambiguous paragraph or
 sentence matches produce `ambiguous_identity`, and changed paragraphs with no
-resolvable identity produce `unresolvable_identity`. In non-strict mode entries
+resolvable identity produce `unresolvable_identity` when any of their sentences
+appears in the previous version. A paragraph whose wording appears nowhere in
+the previous version is attributed to the version that saved it, whether it is
+new or replaces one that was removed. In non-strict mode entries
 are marked `resolved: false` with a `refusal` and `attribution: null`; in
 `strict` mode the first refusal throws a `TrackerRefusalError`. Undecidable
 tracked changes with missing property snapshots produce

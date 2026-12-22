@@ -828,7 +828,16 @@ function processParagraph(
   }
 
   const ambiguityCode = alignment.ambiguityByCurrent.get(index)
-  if (ambiguityCode !== undefined) {
+  // Whether this paragraph is new or replaces one that is gone, wording found
+  // nowhere in the previous version is the work of whoever saved this one.
+  const newWording =
+    ambiguityCode === 'unresolvable_identity' &&
+    spans.length > 0 &&
+    spans.every(
+      (span) =>
+        !previousStates.some((previous) => previous.text.includes(span.text)),
+    )
+  if (ambiguityCode !== undefined && !newWording) {
     const refusal = context.recordRefusal(
       makeRefusal({
         code: ambiguityCode,
