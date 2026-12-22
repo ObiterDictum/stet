@@ -18,6 +18,8 @@ The name is the proofreader's mark for "let it stand".
 - **Combining.** Two drafts worked on at the same time become one, and you choose
   wherever both changed the same words.
 - **Milestones.** Name a version, or mark it final so that nothing follows it.
+- **History files.** A document and its whole history in one file to send to
+  someone. Every version inside is an ordinary file that opens without Stet.
 - **Receipts.** A short record of the history so far. Kept somewhere else, it
   shows later whether that history was rewritten.
 
@@ -45,6 +47,23 @@ const first = await tracker.saveVersion({
 })
 ```
 
+To send a document with its history, put both in a `.stet` file:
+
+```ts
+import { collectHistory, readHistoryFile, writeHistoryFile } from 'stet'
+
+const file = await writeHistoryFile(
+  await collectHistory(
+    { store },
+    { documentId: 'lease', title: 'Lease', fileExtension: 'docx' },
+  ),
+)
+const history = await readHistoryFile(file) // checks everything in it
+```
+
+The [format is published](docs/history-file.md), so any program can read and
+write it.
+
 A host supplies the storage by implementing `VersionStore`. The
 [reference](docs/reference.md) covers that and the rest of the API.
 
@@ -59,10 +78,8 @@ Another kind of document needs only a `DocumentFormat`.
 
 ## Where it is going
 
-1. An open format for storing a history on disk, so that it can be sent with a
-   document and read by any program.
-2. A command-line tool, and a connection for AI assistants (MCP).
-3. An add-in for Microsoft Word.
+1. A command-line tool, and a connection for AI assistants (MCP).
+2. An add-in for Microsoft Word.
 
 ## Working on Stet
 

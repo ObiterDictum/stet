@@ -106,6 +106,11 @@ export interface InMemoryVersionStoreOptions {
   readonly now?: () => string
   readonly hashBytes?: (bytes: Uint8Array) => Promise<string> | string
   readonly nextVersionId?: (documentId: string, versionNumber: number) => string
+  /** Documents it already holds, each with its versions oldest first. */
+  readonly histories?: readonly {
+    readonly documentId: string
+    readonly versions: readonly VersionSnapshot[]
+  }[]
 }
 
 const DEFAULT_AUTHOR_ID = 'local-user'
@@ -116,7 +121,7 @@ interface StoredVersion {
   readonly bytes: Uint8Array
 }
 
-interface DocumentHistory {
+interface StoredHistory {
   readonly versions: Map<string, StoredVersion>
   headVersionId: string
   nextVersionNumber: number
@@ -142,9 +147,23 @@ export function createInMemoryVersionStore(
   const nextVersionId =
     options.nextVersionId ??
     ((_documentId: string, versionNumber: number) => `ver_${versionNumber}`)
-  const documents = new Map<string, DocumentHistory>()
+  const documents = new Map<string, StoredHistory>()
+  for (const { documentId, versions } of options.histories ?? []) {
+    const latest = versions.at(-1)
+    if (!latest) continue
+    documents.set(documentId, {
+      versions: new Map(
+        versions.map(({ meta, bytes }) => [
+          meta.versionId,
+          { meta: cloneMeta(meta), bytes: new Uint8Array(bytes) },
+        ]),
+      ),
+      headVersionId: latest.meta.versionId,
+      nextVersionNumber: versions.length + 1,
+    })
+  }
 
-  function requireDocument(documentId: string): DocumentHistory {
+  function requireDocument(documentId: string): StoredHistory {
     const document = documents.get(documentId)
     if (!document) {
       throw new VersionStoreError(
@@ -156,7 +175,7 @@ export function createInMemoryVersionStore(
   }
 
   function requireVersion(
-    document: DocumentHistory,
+    document: StoredHistory,
     documentId: string,
     versionId: string,
   ): StoredVersion {
@@ -171,7 +190,7 @@ export function createInMemoryVersionStore(
   }
 
   function buildVersion(
-    document: DocumentHistory,
+    document: StoredHistory,
     documentId: string,
     input: {
       readonly parentVersionId: string | null
@@ -232,7 +251,7 @@ export function createInMemoryVersionStore(
             `Document ${input.documentId} does not exist; initial saves must pass a null baseVersionId.`,
           )
         }
-        const document: DocumentHistory = {
+        const document: StoredHistory = {
           versions: new Map(),
           headVersionId: '',
           nextVersionNumber: 1,

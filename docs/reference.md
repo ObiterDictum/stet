@@ -1028,7 +1028,38 @@ A host supplies a `DraftStore` in the tracker's `drafts` option, with
 Without it these operations refuse with `drafts_unavailable`. A draft can be
 started from a final document, but not combined with one.
 
-## 12. Explicit Refusal and Error Semantics
+## 12. History Files
+
+A history file (`.stet`) holds one document with its versions and milestones,
+to be sent or stored as a unit. [history-file.md](history-file.md) specifies it
+for other programs.
+
+- `collectHistory({ store, milestones?, drafts? }, { documentId, title,
+fileExtension })` gathers a `DocumentHistory` from a host's stores.
+- `writeHistoryFile(history, { maxBytes? })` returns the file's bytes. The same
+  history always gives the same bytes. A history that does not check out is
+  refused.
+- `readHistoryFile(bytes, { maxBytes? })` checks the whole file and returns the
+  `DocumentHistory`, or throws a `TrackerRefusalError`. It does not open the
+  versions themselves: a version that is not a readable document is refused by
+  the tracker when it is used.
+- `openHistoryStores(history, options?)` returns in-memory `store`,
+  `milestones` and `drafts` holding that history, for `createHistoryTracker`.
+  New versions get random ids, so that two people carrying on from the same
+  file cannot give different versions the same id.
+- `compareHistoryCopies(first, second)` says how a second copy of the same
+  document's history stands to the first: `same`, `ahead`, `behind`, `diverged`
+  or `unrelated`, with the last version they share and any milestones only the
+  second has. Versions are shared only if everything recorded about them agrees.
+
+History stays linear, so diverged copies are not joined into one chain. Call
+`combineDraft` with the other copy's latest bytes and `commonVersionId` as the
+base, and save the result as the next version.
+
+`maxBytes` limits the unpacked contents and defaults to 512 MiB. A file holds
+at most 10,000 versions. Both functions hold the whole history in memory.
+
+## 13. Explicit Refusal and Error Semantics
 
 `TrackerRefusal` contains a `TrackerRefusalCode`, non-empty `message`, and
 optional `versionId`, `partName`, `paragraphId`, and `detail`. Messages identify
@@ -1077,6 +1108,9 @@ optional message and context.
 - `drafts_unavailable` — a separate-draft operation was called on a tracker
   without a `DraftStore`.
 - `undecided_changes` — a combined draft was saved with items still undecided.
+- `invalid_history_file` — a history file is damaged, incomplete, malformed or
+  too large, or a history cannot be written as one.
+- `newer_history_file` — a history file uses a later version of the format.
 
 Error normalisation:
 
@@ -1094,7 +1128,7 @@ Unexpected runtime or transport errors are not disguised as
 success path that omits unknown content, ignores a hash mismatch, discards a
 stale write, or assigns an uncertain author.
 
-## 13. Host Integration Boundary
+## 14. Host Integration Boundary
 
 Stet remains headless and stateless. The host owns:
 

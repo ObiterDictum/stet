@@ -9,7 +9,7 @@ const ENTRIES = {
   markdown: 'src/formats/markdown/index.ts',
   react: 'src/react/index.ts',
 }
-const external = ['@scribo/ooxml', 'react', 'zod']
+const external = ['@scribo/ooxml', 'fflate', 'react', 'zod']
 
 rmSync('dist', { recursive: true, force: true })
 

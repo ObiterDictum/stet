@@ -110,6 +110,26 @@ export const milestoneSchema = z
   .strict()
 export type Milestone = z.infer<typeof milestoneSchema>
 
+/** What a separate draft was started from, and when it was last combined. */
+export const separateDraftSchema = z
+  .object({
+    draftId: trackerIdSchema,
+    documentId: trackerIdSchema,
+    versionId: trackerIdSchema,
+    authorId: trackerIdSchema,
+    authorName: z.string().min(1).max(1_000),
+    createdAt: z.string().datetime({ offset: true }),
+    combined: z
+      .object({
+        draftVersionId: trackerIdSchema,
+        versionId: trackerIdSchema,
+        createdAt: z.string().datetime({ offset: true }),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+
 export const documentVersionMetaSchema = z
   .object({
     versionId: trackerIdSchema,
@@ -149,6 +169,8 @@ export const trackerRefusalCodeSchema = z.enum([
   'milestones_unavailable',
   'drafts_unavailable',
   'undecided_changes',
+  'invalid_history_file',
+  'newer_history_file',
 ])
 export type TrackerRefusalCode = z.infer<typeof trackerRefusalCodeSchema>
 
