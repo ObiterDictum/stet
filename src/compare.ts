@@ -184,7 +184,11 @@ function coalesceDeltas(parts: readonly RawDelta[]): TextDeltaSegment[] {
   return segments
 }
 
-function diffTokens(fromText: string, toText: string): TextDeltaSegment[] {
+/** What changed between two texts, word by word. */
+export function diffTokens(
+  fromText: string,
+  toText: string,
+): TextDeltaSegment[] {
   if (fromText === toText) {
     return fromText.length === 0 ? [] : [{ kind: 'unchanged', text: fromText }]
   }

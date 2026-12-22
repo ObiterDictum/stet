@@ -34,6 +34,13 @@ import { docxFormat } from './formats/docx/format'
 import { sha256Hex } from './hash'
 import type { MilestoneStore } from './milestones'
 import {
+  alignDrafts,
+  withDeltas,
+  type CombineDraftInput,
+  type CombinedDraft,
+} from './combine-drafts'
+import {
+  findDraftBase,
   readDocumentViews,
   reviewAgainstVersions,
   type ReturnedDraftReview,
@@ -202,6 +209,11 @@ export interface DocumentHistoryTracker {
   reviewReturnedDraft(
     input: ReviewReturnedDraftInput,
   ): Promise<ReturnedDraftReview>
+  /**
+   * Puts what was changed in a draft into the latest version, asking about
+   * whatever was changed in both. Stores nothing.
+   */
+  combineDraft(input: CombineDraftInput): Promise<CombinedDraft>
 }
 
 function throwInvalidChain(report: VersionChainReport): void {
@@ -984,9 +996,8 @@ export function createHistoryTracker(
     return milestoneStore.listMilestones(documentId)
   }
 
-  async function reviewReturnedDraft(
-    input: ReviewReturnedDraftInput,
-  ): Promise<ReturnedDraftReview> {
+  /** A draft and every version it might have come from, oldest first. */
+  async function readDraft(input: ReviewReturnedDraftInput) {
     const report = verifyVersionChain(
       await loadStoreVersions(store, input.documentId),
     )
@@ -1008,29 +1019,87 @@ export function createHistoryTracker(
         `Version ${input.baseVersionId} is not in this document's history.`,
       )
     }
+    const versions: (ReviewableVersion & { readonly bytes: Uint8Array })[] = []
+    for (const meta of report.ordered) {
+      const snapshot = await loadSnapshot(
+        store,
+        input.documentId,
+        meta.versionId,
+      )
+      await verifySnapshotIntegrity(snapshot)
+      versions.push({
+        meta,
+        bytes: snapshot.bytes,
+        views: await readDocumentViews(format, snapshot.bytes),
+      })
+    }
+    return {
+      contentHash: await sha256Hex(input.bytes),
+      returned: await readDocumentViews(format, input.bytes),
+      versions,
+      ...(input.baseVersionId === undefined
+        ? {}
+        : { baseVersionId: input.baseVersionId }),
+    }
+  }
+
+  async function reviewReturnedDraft(
+    input: ReviewReturnedDraftInput,
+  ): Promise<ReturnedDraftReview> {
     try {
-      const versions: ReviewableVersion[] = []
-      for (const meta of report.ordered) {
-        const snapshot = await loadSnapshot(
-          store,
-          input.documentId,
-          meta.versionId,
-        )
-        await verifySnapshotIntegrity(snapshot)
-        versions.push({
-          meta,
-          views: await readDocumentViews(format, snapshot.bytes),
-        })
-      }
       return reviewAgainstVersions({
         documentId: input.documentId,
-        contentHash: await sha256Hex(input.bytes),
-        returned: await readDocumentViews(format, input.bytes),
-        versions,
-        ...(input.baseVersionId === undefined
-          ? {}
-          : { baseVersionId: input.baseVersionId }),
+        ...(await readDraft(input)),
       })
+    } catch (error) {
+      throw toTrackerRefusalError(error)
+    }
+  }
+
+  async function combineDraft(
+    input: CombineDraftInput,
+  ): Promise<CombinedDraft> {
+    if (format.combine === undefined) {
+      throw new TrackerRefusalError(
+        'unsupported_construct',
+        'Drafts in this format cannot be combined.',
+      )
+    }
+    await assertDocumentNotFinal(input.documentId)
+    try {
+      const draft = await readDraft(input)
+      const latest = draft.versions.at(-1)!
+      const { versionId } = latest.meta
+      if (
+        input.currentVersionId !== undefined &&
+        input.currentVersionId !== versionId
+      ) {
+        throw new TrackerRefusalError(
+          'stale_base_version',
+          `The draft was being combined with version ${input.currentVersionId}, but the latest is ${versionId}.`,
+          { versionId: input.currentVersionId },
+        )
+      }
+      const { base } = findDraftBase(draft)
+      const from = draft.versions.find(
+        ({ meta }) => meta.versionId === base.versionId,
+      )!
+      const combined = await format.combine({
+        base: from.bytes,
+        current: latest.bytes,
+        draft: input.bytes,
+        choices: input.choices ?? {},
+        align: alignDrafts,
+      })
+      return {
+        documentId: input.documentId,
+        base,
+        currentVersionId: versionId,
+        undecided: combined.items.filter(({ choice }) => choice === null)
+          .length,
+        ...combined,
+        items: combined.items.map(withDeltas),
+      }
     } catch (error) {
       throw toTrackerRefusalError(error)
     }
@@ -1054,5 +1123,6 @@ export function createHistoryTracker(
     addMilestone,
     listMilestones,
     reviewReturnedDraft,
+    combineDraft,
   }
 }

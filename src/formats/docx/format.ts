@@ -1,4 +1,5 @@
-import { parseDocx } from '@scribo/ooxml'
+import { dropLostComments } from '@scribo/core'
+import { combineDocx, parseDocx } from '@scribo/ooxml'
 
 import { DocumentFormatError, type DocumentFormat } from '../../model'
 import { toTrackedDocument } from './convert'
@@ -27,6 +28,19 @@ export const docxFormat: DocumentFormat = {
   async readViews(bytes) {
     try {
       return await readDocxViews(bytes)
+    } catch (error) {
+      throw toFormatError(error)
+    }
+  },
+  async combine({ base, current, draft, align, choices }) {
+    try {
+      const combined = await combineDocx(
+        { base, current, draft },
+        { align, choices },
+      )
+      if (combined.bytes === null) return combined
+      const dropLost = dropLostComments(await parseDocx(current))
+      return { ...combined, bytes: await dropLost(combined.bytes) }
     } catch (error) {
       throw toFormatError(error)
     }
