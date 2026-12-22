@@ -1,12 +1,10 @@
 import {
-  TRACKED_DECISION_MAX_IDS,
-  type DocumentParagraphWire,
-  type DocumentStoryWire,
-} from '@scribo/contracts'
-import {
   applyTrackedChangeDecisions,
   parseDocx,
   serialiseDocx,
+  TRACKED_DECISION_MAX_IDS,
+  type DocumentParagraphWire,
+  type DocumentStoryWire,
   type OoxmlDocument,
 } from '@scribo/ooxml'
 

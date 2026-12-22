@@ -1,5 +1,4 @@
-import { dropLostComments } from '@scribo/core'
-import { combineDocx, parseDocx } from '@scribo/ooxml'
+import { combineDocx, dropLostComments, parseDocx } from '@scribo/ooxml'
 
 import { DocumentFormatError, type DocumentFormat } from '../../model'
 import { toTrackedDocument } from './convert'

@@ -1,10 +1,10 @@
-import type {
-  DocumentChangeWire,
-  DocumentParagraphWire,
-  DocumentStoryWire,
-} from '@scribo/contracts'
-import { documentListMarkers } from '@scribo/core'
-import type { OoxmlDocument } from '@scribo/ooxml'
+import {
+  listNumbers,
+  type DocumentChangeWire,
+  type DocumentParagraphWire,
+  type DocumentStoryWire,
+  type OoxmlDocument,
+} from '@scribo/ooxml'
 
 import type {
   TrackedDocument,
@@ -42,9 +42,7 @@ type ClauseNumbers = ReadonlyMap<string, string>
 /** The automatic numbers of a document, as the editor shows them. */
 export function clauseNumbers(model: OoxmlDocument['model']): ClauseNumbers {
   return new Map(
-    [...documentListMarkers(model)].flatMap(([id, { text }]) =>
-      /[\p{L}\p{N}]/u.test(text) ? [[id, text]] : [],
-    ),
+    [...listNumbers(model)].filter(([, text]) => /[\p{L}\p{N}]/u.test(text)),
   )
 }
 

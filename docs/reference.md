@@ -375,10 +375,12 @@ existing Word callers and results are unchanged. `createHistoryTracker` accepts
 `{ format?: DocumentFormat }` as its second argument.
 
 The tracker's analysis and storage modules do not import `@scribo/ooxml`,
-`@scribo/contracts`, `@scribo/core`, or any other `@scribo/*` module. Only files
-under `formats/docx/` and `integrations/scribo/` are allowed to import editor
-packages; `scripts/check-package-boundaries.mjs` enforces this rule and the rule
-that editor packages never import `@scribo/tracker`.
+`@scribo/contracts`, `@scribo/core`, or any other `@scribo/*` module. Files under
+`formats/docx/` may import `@scribo/ooxml` and nothing else from Scribo, so
+reading and combining Word files does not need the editor. Only
+`integrations/scribo/` may import other editor packages.
+`scripts/check-package-boundaries.mjs` enforces these rules and the rule that
+editor packages never import `@scribo/tracker`.
 
 ## 4. Data Model and Linear Append-Only Invariants
 
