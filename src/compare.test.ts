@@ -137,9 +137,9 @@ describe('compareOoxmlDocuments', () => {
 
   it('reports inserted, removed, and modified paragraphs with word deltas', async () => {
     const bytes = await createSyntheticDocx([
-      { text: 'Alpha beta gamma.', paraId: 'AAAAAAAA' },
-      { text: 'Delete me.', paraId: 'BBBBBBBB' },
-      { text: 'Stable.', paraId: 'CCCCCCCC' },
+      { text: 'Alpha beta gamma.', paraId: '0AAAAAAA' },
+      { text: 'Delete me.', paraId: '0BBBBBBB' },
+      { text: 'Stable.', paraId: '0CCCCCCC' },
     ])
     const from = await parseDocx(bytes)
     const next = await parseDocx(bytes)
@@ -169,7 +169,7 @@ describe('compareOoxmlDocuments', () => {
       (item) => item.kind === 'modified',
     )
     expect(modified).toMatchObject({
-      sourceParaId: 'AAAAAAAA',
+      sourceParaId: '0AAAAAAA',
       alignment: 'source_para_id',
       fromText: 'Alpha beta gamma.',
       toText: 'Alpha beta delta.',
@@ -197,7 +197,7 @@ describe('compareOoxmlDocuments', () => {
       (item) => item.kind === 'removed',
     )
     expect(removed).toMatchObject({
-      sourceParaId: 'BBBBBBBB',
+      sourceParaId: '0BBBBBBB',
       text: 'Delete me.',
       toParagraphId: null,
       alignment: 'none',
@@ -206,7 +206,7 @@ describe('compareOoxmlDocuments', () => {
 
     expect(
       comparison.paragraphs.find((item) => item.kind === 'unchanged'),
-    ).toMatchObject({ sourceParaId: 'CCCCCCCC', text: 'Stable.' })
+    ).toMatchObject({ sourceParaId: '0CCCCCCC', text: 'Stable.' })
     expect(comparison.summary).toMatchObject({
       totalParagraphs: 4,
       unchanged: 1,
