@@ -192,6 +192,8 @@ export const trackerRefusalCodeSchema = z.enum([
   'invalid_history_file',
   'newer_history_file',
   'versions_left_out',
+  'document_exists',
+  'newer_library',
 ])
 export type TrackerRefusalCode = z.infer<typeof trackerRefusalCodeSchema>
 

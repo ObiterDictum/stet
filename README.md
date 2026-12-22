@@ -68,14 +68,17 @@ then says how many are missing, but nothing about them.
 The [format is published](docs/history-file.md), so any program can read and
 write it.
 
-A host supplies the storage by implementing `VersionStore`. The
-[reference](docs/reference.md) covers that and the rest of the API.
+To keep documents on this computer, where other apps that use Stet find them too,
+open the [library](docs/library.md). A server can offer the same library to many
+people. A host with storage of its own implements `VersionStore` instead. The
+[reference](docs/reference.md) covers the rest of the API.
 
 | Import          | What it holds                            |
 | --------------- | ---------------------------------------- |
 | `stet`          | The tracker. No format, React or DOM.    |
 | `stet/docx`     | Word documents: reading and combining    |
 | `stet/markdown` | Markdown: reading                        |
+| `stet/node`     | The library folder on this computer      |
 | `stet/react`    | A hook for showing a history. No markup. |
 
 Another kind of document needs only a `DocumentFormat`.

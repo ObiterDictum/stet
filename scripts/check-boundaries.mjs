@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Keeps Stet usable anywhere: only the Word reader may use a Word package, only
- * the React entry may use React, and the rest must not lean on either, or on
- * any one document format.
+ * the React entry may use React, only the Node entry may use Node, and the rest
+ * must not lean on any of them, or on any one document format.
  */
 import { Glob } from 'bun'
 import { readFileSync } from 'node:fs'
@@ -11,6 +11,7 @@ import path from 'node:path'
 const ALLOWED = new Map([
   ['src/formats/docx/', new Set(['@scribo/ooxml'])],
   ['src/react/', new Set(['react'])],
+  ['src/node/', new Set(['node:fs/promises', 'node:os', 'node:path'])],
 ])
 const EVERYWHERE = new Set(['fflate', 'zod'])
 const IMPORT = /(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]/g

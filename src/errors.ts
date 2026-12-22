@@ -68,6 +68,10 @@ function defaultMessage(code: TrackerRefusalCode): string {
       return 'The history file was made by a newer version of Stet.'
     case 'versions_left_out':
       return 'This may come from a version that this copy does not include.'
+    case 'document_exists':
+      return 'The document is already in the library.'
+    case 'newer_library':
+      return 'The library was made by a newer version of Stet.'
     case 'document_final':
       return 'The document has a final version and cannot accept further changes.'
     case 'milestones_unavailable':
