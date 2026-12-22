@@ -105,6 +105,9 @@ export type CombineItem = {
   readonly kind: 'changed' | 'formatting' | 'added' | 'removed' | 'moved'
   /** Moved as well as changed. */
   readonly moved: boolean
+  /** Taking the draft's puts it back where it was before the current version
+   * moved it. */
+  readonly undoesMove: boolean
   /** Changed in both since the version they started from. */
   readonly bothChanged: boolean
   /** Both changed the same formatting, and the current version's is kept. */

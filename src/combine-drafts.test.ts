@@ -307,6 +307,95 @@ describe('combining a draft with a newer version', () => {
     expect(text).toHaveLength(4)
   })
 
+  describe('with a tracked move', () => {
+    /** What it says once every tracked change is accepted. */
+    const accepted = (xml: string) =>
+      [...xml.matchAll(/<w:p[ >].*?<\/w:p>/gsu)]
+        .map(([line]) =>
+          [...line.matchAll(/<w:t(?: [^>]*)?>([^<]*)/gu)]
+            .map(([, words]) => words)
+            .join(''),
+        )
+        .filter((line) => line !== '')
+    const wrap = (name: string, text: string, tag = 't') =>
+      `<w:${name} w:id="71" w:author="Dana" w:date="2026-01-01T00:00:00Z"><w:r><w:${tag}>${text}</w:${tag}></w:r></w:${name}>`
+    const mark = (name: string, id: number) =>
+      `<w:pPr><w:rPr><w:${name} w:id="${String(id)}" w:author="Dana" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>`
+    const movedAs = (from: string, to: string, tag: string) =>
+      `<w:p w14:paraId="00000001">${mark(from, 81)}${wrap(from, pay, tag)}</w:p>` +
+      ps(`2|${deliver}`, `3|${secret}`) +
+      `<w:p w14:paraId="00000009">${mark(to, 82)}${wrap(to, pay)}</w:p>` +
+      ps(`4|${notices}`)
+    const edited = base.replace('thirty', 'sixty')
+    const sixty = pay.replace('thirty', 'sixty')
+
+    for (const [name, moved] of [
+      ['a move', movedAs('moveFrom', 'moveTo', 't')],
+      ['a deletion and an addition', movedAs('del', 'ins', 'delText')],
+    ] as const) {
+      it(`takes or leaves it whole, made as ${name}`, async () => {
+        const { items, bytes, xml } = await combine(base, base, moved)
+        expect(items).toMatchObject([{ kind: 'moved', choice: 'draft' }])
+        expect(accepted(xml)).toEqual([deliver, secret, pay, notices])
+        expect(bytes).not.toBeNull()
+        // Word refuses to open a deletion with ordinary text in it.
+        expect(xml).toMatch(/<w:del [^>]*><w:r><w:delText/u)
+        expect(xml).not.toMatch(/<w:del [^>]*><w:r><w:t[ >]/u)
+        const left = await combine(base, base, moved, {
+          [items[0]!.id]: 'current',
+        })
+        expect(accepted(left.xml)).toEqual([pay, deliver, secret, notices])
+      })
+
+      it(`never has the clause twice, made as ${name}`, async () => {
+        for (const [current, draft] of [
+          [edited, moved],
+          [moved, edited],
+        ] as const) {
+          const { items } = await combine(base, current, draft)
+          expect(items).toMatchObject([
+            {
+              choice: null,
+              bothChanged: true,
+              moved: draft === moved,
+              undoesMove: current === moved,
+              currentText: current === moved ? pay : sixty,
+              draftText: draft === moved ? pay : sixty,
+            },
+          ])
+          for (const choice of ['current', 'draft'] as const) {
+            const { xml } = await combine(base, current, draft, {
+              [items[0]!.id]: choice,
+            })
+            const takesMove = (choice === 'draft') === (draft === moved)
+            expect(accepted(xml)).toEqual(
+              takesMove
+                ? [deliver, secret, pay, notices]
+                : [sixty, deliver, secret, notices],
+            )
+          }
+        }
+      })
+
+      it(`leaves it alone in the current version, made as ${name}`, async () => {
+        const { items, xml } = await combine(base, moved, base)
+        expect(items).toEqual([])
+        expect(accepted(xml)).toEqual([deliver, secret, pay, notices])
+      })
+    }
+  })
+
+  it('does not mistake renumbered tracked changes for a change', async () => {
+    const added = (mark: number, text: number) =>
+      `<w:p w14:paraId="00000005"><w:pPr><w:rPr><w:ins w:id="${String(mark)}" w:author="Dana" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr><w:ins w:id="${String(text)}" w:author="Dana" w:date="2026-01-01T00:00:00Z"><w:r><w:t>The law of England applies.</w:t></w:r></w:ins></w:p>`
+    const { items } = await combine(
+      base + added(6, 7),
+      base + added(6, 7),
+      base + added(7, 8),
+    )
+    expect(items).toEqual([])
+  })
+
   it('asks when both moved a clause to different places', async () => {
     const { items, bytes } = await combine(
       base,
