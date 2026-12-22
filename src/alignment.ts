@@ -1,5 +1,9 @@
 import type { TrackedParagraph } from './model'
-import { alignSimilarityMatches, tokenSimilarity } from './similarity'
+import {
+  alignSimilarityMatches,
+  matchMovedParagraphs,
+  tokenSimilarity,
+} from './similarity'
 
 export type AlignedBy = 'source_para_id' | 'text' | 'similarity'
 
@@ -66,7 +70,8 @@ export function alignIdentical(
 
 /**
  * Pairs the paragraphs of two versions of a story: by id, then by wording that
- * occurs once in each, then by similar wording between those already paired.
+ * occurs once in each, then by similar wording between those already paired,
+ * then by very similar wording anywhere.
  *
  * An id belongs to the paragraph mark, not the wording. When Word splits a
  * paragraph the second part keeps the id however short it is, when it joins
@@ -172,6 +177,20 @@ export function alignParagraphs(
     pair(fromIndex, toIndex, 'source_para_id')
   }
 
+  const unmatched = (
+    paragraphs: readonly TrackedParagraph[],
+    ...taken: ReadonlySet<number>[]
+  ) =>
+    paragraphs.flatMap(({ text }, index) =>
+      taken.some((indexes) => indexes.has(index)) ? [] : [{ index, text }],
+    )
+  for (const match of matchMovedParagraphs(
+    unmatched(from, matchedFrom, ambiguousFrom),
+    unmatched(to, matchedTo, ambiguousTo),
+  )) {
+    pair(match.fromIndex, match.toIndex, 'similarity')
+  }
+
   // A blank line has no wording to go by, only what it comes after.
   const toByFrom = new Map(
     matches.map(({ fromIndex, toIndex }) => [fromIndex, toIndex]),
@@ -206,4 +225,52 @@ export function alignParagraphs(
     }
   })
   return { matches, matchedFrom, matchedTo, ambiguityByTo }
+}
+
+/**
+ * The paired paragraphs that are out of order, by their later index. As few
+ * are called moved as will explain the new order, and where that is even, those
+ * that kept their id are taken to have stayed, as Word gives moved ones a new
+ * id. Blank paragraphs only take up room, so they never count as moved.
+ */
+export function movedParagraphs(
+  { matches }: Pick<Alignment, 'matches'>,
+  to: readonly TrackedParagraph[],
+): ReadonlySet<number> {
+  const pairs = matches
+    .filter(({ toIndex }) => !isBlank(to[toIndex]?.text ?? ''))
+    .sort((left, right) => left.fromIndex - right.fromIndex)
+  if (
+    pairs.every(
+      ({ toIndex }, at) => at === 0 || toIndex > pairs[at - 1]!.toIndex,
+    )
+  ) {
+    return new Set()
+  }
+  // The heaviest run in order, with a tree of the best run up to each place.
+  type Run = { weight: number; end: number }
+  const best: Run[] = Array.from({ length: to.length + 1 }, () => ({
+    weight: 0,
+    end: -1,
+  }))
+  const previous: number[] = []
+  let longest: Run = { weight: 0, end: -1 }
+  pairs.forEach(({ toIndex, alignment }, at) => {
+    let before: Run = { weight: 0, end: -1 }
+    for (let node = toIndex; node > 0; node -= node & -node) {
+      if (best[node]!.weight > before.weight) before = best[node]!
+    }
+    const kept = alignment === 'source_para_id' ? 1 : 0
+    const run = { weight: before.weight + pairs.length + 1 + kept, end: at }
+    previous[at] = before.end
+    for (let node = toIndex + 1; node <= to.length; node += node & -node) {
+      if (run.weight > best[node]!.weight) best[node] = run
+    }
+    if (run.weight > longest.weight) longest = run
+  })
+  const moved = new Set(pairs.map(({ toIndex }) => toIndex))
+  for (let at = longest.end; at >= 0; at = previous[at]!) {
+    moved.delete(pairs[at]!.toIndex)
+  }
+  return moved
 }

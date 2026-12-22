@@ -113,6 +113,15 @@ describe('following a paragraph through the history', () => {
     for (const blank of ['2', '4']) expect(await follow(0, blank)).toBe('')
   })
 
+  it('knows it when it is moved and reworded in one version', async () => {
+    const reworded = pay.replace('thirty', 'sixty')
+    const { follow } = await history(
+      [`1|${pay}`, `2|${deliver}`, `3|${secret}`],
+      [`2|${deliver}`, `3|${secret}`, `9|${reworded}`],
+    )
+    expect(await follow(0, '1')).toBe(reworded)
+  })
+
   it('says when it was removed or added', async () => {
     const { follow } = await history(
       [`1|${pay}`, `2|${deliver}`],
@@ -172,7 +181,8 @@ describe('following a paragraph through the history', () => {
   })
 
   it('says it is not sure rather than guess', async () => {
-    const moved = pay.replace('thirty', 'sixty')
+    // Moved and reworded so much that it may be another clause.
+    const moved = 'The buyer must pay all interest within sixty days.'
     const { follow } = await history(
       [`1|${pay}`, `2|${deliver}`, `3|${secret}`],
       [`2|${deliver}`, `3|${secret}`, `9|${moved}`],

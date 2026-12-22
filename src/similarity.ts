@@ -29,25 +29,83 @@ export function tokenizeSimilarityText(text: string): readonly string[] {
   return normalizeText(text).match(/[\p{L}\p{N}_]+/gu) ?? []
 }
 
+type TokenCounts = {
+  readonly total: number
+  readonly counts: ReadonlyMap<string, number>
+}
+
+function tokenCounts(text: string): TokenCounts {
+  const counts = new Map<string, number>()
+  const tokens = tokenizeSimilarityText(text)
+  for (const token of tokens) counts.set(token, (counts.get(token) ?? 0) + 1)
+  return { total: tokens.length, counts }
+}
+
+function countSimilarity(left: TokenCounts, right: TokenCounts): number {
+  if (left.total === 0 || right.total === 0) return 0
+  let overlap = 0
+  for (const [token, count] of left.counts) {
+    overlap += Math.min(count, right.counts.get(token) ?? 0)
+  }
+  return (2 * overlap) / (left.total + right.total)
+}
+
 /**
  * Multiset Dice coefficient over normalized word tokens. Returns 0 for empty
  * token sets and 1 for identical token multisets.
  */
 export function tokenSimilarity(leftText: string, rightText: string): number {
-  const left = tokenizeSimilarityText(leftText)
-  const right = tokenizeSimilarityText(rightText)
-  if (left.length === 0 || right.length === 0) return 0
-  const counts = new Map<string, number>()
-  for (const token of left) counts.set(token, (counts.get(token) ?? 0) + 1)
-  let overlap = 0
-  for (const token of right) {
-    const remaining = counts.get(token) ?? 0
-    if (remaining > 0) {
-      overlap += 1
-      counts.set(token, remaining - 1)
-    }
+  return countSimilarity(tokenCounts(leftText), tokenCounts(rightText))
+}
+
+/** Out of its place, wording has to be this close to be the same paragraph. */
+const MOVED_SIMILARITY = 0.7
+/** And this much closer than any other paragraph that is left. */
+const MOVED_MARGIN = 0.1
+/** Shorter ones, such as headings, are too easily alike. */
+const MOVED_MIN_TOKENS = 6
+const MAX_MOVED_PAIRS = 1_000_000
+
+/** Pairs paragraphs that were moved and reworded, wherever they are now. */
+export function matchMovedParagraphs(
+  from: readonly SimilarityParagraph[],
+  to: readonly SimilarityParagraph[],
+): readonly SimilarityMatch[] {
+  const countable = (items: readonly SimilarityParagraph[]) =>
+    items
+      .map(({ index, text }) => ({ index, tokens: tokenCounts(text) }))
+      .filter(({ tokens }) => tokens.total >= MOVED_MIN_TOKENS)
+  const earlier = countable(from)
+  const later = countable(to)
+  if (earlier.length * later.length > MAX_MOVED_PAIRS) return []
+  type Best = { score: number; next: number; index: number }
+  const none = (): Best => ({ score: 0, next: 0, index: -1 })
+  const bestFrom = earlier.map(none)
+  const bestTo = later.map(none)
+  const offer = (best: Best, score: number, index: number) => {
+    if (score > best.score) {
+      best.next = best.score
+      best.score = score
+      best.index = index
+    } else if (score > best.next) best.next = score
   }
-  return (2 * overlap) / (left.length + right.length)
+  earlier.forEach((left, leftAt) => {
+    later.forEach((right, rightAt) => {
+      const score = countSimilarity(left.tokens, right.tokens)
+      offer(bestFrom[leftAt]!, score, rightAt)
+      offer(bestTo[rightAt]!, score, leftAt)
+    })
+  })
+  const clear = ({ score, next }: Best) =>
+    score >= MOVED_SIMILARITY && score - next >= MOVED_MARGIN
+  return bestFrom.flatMap((best, leftAt) => {
+    const back = bestTo[best.index]
+    if (!back || back.index !== leftAt || !clear(best) || !clear(back))
+      return []
+    return [
+      { fromIndex: earlier[leftAt]!.index, toIndex: later[best.index]!.index },
+    ]
+  })
 }
 
 function samePositionAndStyle(

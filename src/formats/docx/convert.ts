@@ -3,6 +3,7 @@ import type {
   DocumentParagraphWire,
   DocumentStoryWire,
 } from '@scribo/contracts'
+import { documentListMarkers } from '@scribo/core'
 import type { OoxmlDocument } from '@scribo/ooxml'
 
 import type {
@@ -36,15 +37,29 @@ function paragraphText(paragraph: DocumentParagraphWire): string {
   return paragraph.runs.map((run) => run.text).join('')
 }
 
+type ClauseNumbers = ReadonlyMap<string, string>
+
+/** The automatic numbers of a document, as the editor shows them. */
+export function clauseNumbers(model: OoxmlDocument['model']): ClauseNumbers {
+  return new Map(
+    [...documentListMarkers(model)].flatMap(([id, { text }]) =>
+      /[\p{L}\p{N}]/u.test(text) ? [[id, text]] : [],
+    ),
+  )
+}
+
 function toTrackedParagraph(
   paragraph: DocumentParagraphWire,
+  numbers: ClauseNumbers | undefined,
 ): TrackedParagraph {
+  const label = numbers?.get(paragraph.id)
   return {
     id: paragraph.id,
     ...(paragraph.sourceParaId === undefined
       ? {}
       : { sourceId: paragraph.sourceParaId }),
     text: paragraphText(paragraph),
+    ...(label === undefined ? {} : { label }),
     ...(paragraph.styleId === undefined ? {} : { style: paragraph.styleId }),
     formatSignature: paragraphFormatSignature(paragraph),
   }
@@ -134,11 +149,16 @@ function toTrackedTables(story: DocumentStoryWire): TrackedTable[] {
   }))
 }
 
-export function toTrackedStory(story: DocumentStoryWire): TrackedStory {
+export function toTrackedStory(
+  story: DocumentStoryWire,
+  numbers?: ClauseNumbers,
+): TrackedStory {
   return {
     id: story.partName,
     kind: story.kind,
-    paragraphs: story.paragraphs.map(toTrackedParagraph),
+    paragraphs: story.paragraphs.map((paragraph) =>
+      toTrackedParagraph(paragraph, numbers),
+    ),
     tables: toTrackedTables(story),
   }
 }
@@ -199,8 +219,9 @@ export function toTrackedParts(model: OoxmlDocument['model']): TrackedPart[] {
 
 /** Maps a parsed Word document model into the neutral tracker model. */
 export function toTrackedDocument(doc: OoxmlDocument): TrackedDocument {
+  const numbers = clauseNumbers(doc.model)
   return {
-    stories: doc.model.stories.map(toTrackedStory),
+    stories: doc.model.stories.map((story) => toTrackedStory(story, numbers)),
     changes: doc.model.changes.map(toTrackedRevision),
     parts: toTrackedParts(doc.model),
   }
