@@ -181,6 +181,7 @@ function createFakeTracker(
     loadVerifiedVersion: unused,
     saveVersion: unused,
     reviewReturnedDraft: unused,
+    combineDraft: unused,
     restoreVersion: unused,
     compareVersions: unused,
     blameVersion: unused,

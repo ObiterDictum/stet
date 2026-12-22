@@ -238,9 +238,9 @@ function alignStories(
 const MAX_ALIGNMENT_CELLS = 16_000_000
 
 /** Longest run of paragraphs with identical text, in order, as index pairs. */
-function identicalInOrder(
-  base: readonly TrackedParagraph[],
-  other: readonly TrackedParagraph[],
+export function identicalInOrder(
+  base: readonly Pick<TrackedParagraph, 'text'>[],
+  other: readonly Pick<TrackedParagraph, 'text'>[],
 ): [number, number][] {
   const pairs: [number, number][] = []
   const same = (left: number, right: number) =>
@@ -399,17 +399,14 @@ function findOverlaps(
   })
 }
 
-/** Reviews a returned file against a non-empty, oldest-first history. */
-export function reviewAgainstVersions(input: {
-  readonly documentId: string
+/** Finds the version a returned file came from, in an oldest-first history. */
+export function findDraftBase(input: {
   readonly contentHash: string
   readonly returned: TrackedDocumentViews
   readonly versions: readonly ReviewableVersion[]
   readonly baseVersionId?: string
-}): ReturnedDraftReview {
-  const { returned, versions } = input
-  const latest = versions.at(-1)
-  const ranked = rankVersions(returned, versions)
+}): { readonly version: ReviewableVersion; readonly base: ReturnedDraftBase } {
+  const ranked = rankVersions(input.returned, input.versions)
   const chosen = ranked.find(
     ({ version }) => version.meta.versionId === input.baseVersionId,
   )
@@ -417,15 +414,11 @@ export function reviewAgainstVersions(input: {
     ({ version }) => version.meta.contentHash === input.contentHash,
   )
   const best = chosen ?? exact ?? ranked[0]
-  if (latest === undefined || best === undefined) {
+  if (best === undefined) {
     throw new Error('A returned draft needs at least one version to review.')
   }
-  const base = best.version.views
-  const untracked = documentChanges(base.original, returned.original)
-  const unresolved = [...returned.unresolved, ...base.unresolved]
   return {
-    documentId: input.documentId,
-    contentHash: input.contentHash,
+    version: best.version,
     base: {
       versionId: best.version.meta.versionId,
       match: chosen
@@ -451,6 +444,30 @@ export function reviewAgainstVersions(input: {
         score,
       })),
     },
+  }
+}
+
+/** Reviews a returned file against a non-empty, oldest-first history. */
+export function reviewAgainstVersions(input: {
+  readonly documentId: string
+  readonly contentHash: string
+  readonly returned: TrackedDocumentViews
+  readonly versions: readonly ReviewableVersion[]
+  readonly baseVersionId?: string
+}): ReturnedDraftReview {
+  const { returned, versions } = input
+  const latest = versions.at(-1)
+  if (latest === undefined) {
+    throw new Error('A returned draft needs at least one version to review.')
+  }
+  const found = findDraftBase(input)
+  const base = found.version.views
+  const untracked = documentChanges(base.original, returned.original)
+  const unresolved = [...returned.unresolved, ...base.unresolved]
+  return {
+    documentId: input.documentId,
+    contentHash: input.contentHash,
+    base: found.base,
     latestVersionId: latest.meta.versionId,
     trackedChanges: revisionsBeyond(returned.revisions, base.revisions),
     settledChanges: revisionsBeyond(base.revisions, returned.revisions),

@@ -87,11 +87,69 @@ export type TrackedDocumentViews = {
   readonly unresolved: readonly TrackedRevision[]
 }
 
+/** Pairs of paragraphs in two drafts, by their place, and which were moved. */
+export type CombineAlignment = {
+  readonly pairs: readonly (readonly [number, number])[]
+  /** Places in the second draft. */
+  readonly moved: ReadonlySet<number>
+}
+
+/** Leave it as it is, take the draft's, or have both changes. */
+export type CombineChoice = 'current' | 'draft' | 'combined'
+
+/** Something a draft changed, and what is to become of it. */
+export type CombineItem = {
+  /** Stays the same while the three documents do. */
+  readonly id: string
+  readonly place: 'document' | 'header' | 'footer' | 'footnote' | 'endnote'
+  readonly kind: 'changed' | 'formatting' | 'added' | 'removed' | 'moved'
+  /** Moved as well as changed. */
+  readonly moved: boolean
+  /** Taking the draft's puts it back where it was before the current version
+   * moved it. */
+  readonly undoesMove: boolean
+  /** Taking the draft's loses a comment added in the current version. */
+  readonly losesComment: boolean
+  /** Changed in both since the version they started from. */
+  readonly bothChanged: boolean
+  /** Both changed the same formatting, and the current version's is kept. */
+  readonly formattingClash: boolean
+  /** Nothing where it is not in that document. */
+  readonly baseText: string | null
+  readonly currentText: string | null
+  readonly draftText: string | null
+  readonly combinedText: string | null
+  readonly options: readonly CombineChoice[]
+  /** Nothing if someone has to decide. */
+  readonly choice: CombineChoice | null
+}
+
+export type CombineInput = {
+  /** What the other two were both made from. */
+  readonly base: Uint8Array
+  readonly current: Uint8Array
+  readonly draft: Uint8Array
+  readonly choices: Readonly<Record<string, CombineChoice>>
+  align(
+    from: readonly Pick<TrackedParagraph, 'text' | 'sourceId'>[],
+    to: readonly Pick<TrackedParagraph, 'text' | 'sourceId'>[],
+  ): CombineAlignment
+}
+
+export type CombineResult = {
+  readonly items: readonly CombineItem[]
+  readonly bytes: Uint8Array | null
+  readonly commentsAdded: number
+  readonly sectionsLeftOut: number
+}
+
 export type DocumentFormat = {
   readonly id: string
   read(bytes: Uint8Array): Promise<TrackedDocument>
   /** Omitted by formats that have no in-document revision marks. */
   readViews?(bytes: Uint8Array): Promise<TrackedDocumentViews>
+  /** Omitted by formats whose drafts cannot be combined. */
+  combine?(input: CombineInput): Promise<CombineResult>
 }
 
 /** Raised by a `DocumentFormat` when bytes cannot be read as that format. */
