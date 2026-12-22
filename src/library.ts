@@ -36,7 +36,10 @@ export type LibraryDocument = {
 
 export type LibraryListing = {
   readonly documents: readonly LibraryDocument[]
-  /** Where something is kept that cannot be read. It is left as it is. */
+  /**
+   * Where something is kept that cannot be read. It is left as it is. Versions
+   * are checked when they are read, not here.
+   */
   readonly unreadable: readonly string[]
 }
 
@@ -50,6 +53,8 @@ export interface DocumentLibrary {
   readonly milestones: MilestoneStore
   readonly drafts: DraftStore
   listDocuments(): Promise<LibraryListing>
+  /** `null` if the library does not have it. */
+  findDocument(documentId: string): Promise<LibraryDocument | null>
   /** Names a document that has been saved. */
   describeDocument(document: LibraryDocument): Promise<void>
   /** Forgets a document with all its versions. */
@@ -205,6 +210,13 @@ export async function openLibrary(
   /** A document is there once its first version is. */
   const exists = async (home: string) =>
     (await files.read(`${home}/versions/1.json`)) !== null
+
+  async function readDocument(home: string): Promise<LibraryDocument> {
+    const path = `${home}/document.json`
+    const document = await readJson(path, documentSchema)
+    if (!document) throw damaged(path)
+    return document
+  }
 
   async function versionCount(documentId: string, home: string) {
     if (!(await exists(home))) throw notFound(documentId)
@@ -438,11 +450,8 @@ export async function openLibrary(
             if ((await count(`${home}/versions`)) > 0) unreadable.push(home)
             continue
           }
-          const document = await readJson(
-            `${home}/document.json`,
-            documentSchema,
-          )
-          if (document && (await homeOf(document.documentId)) === home) {
+          const document = await readDocument(home)
+          if ((await homeOf(document.documentId)) === home) {
             await count(`${home}/versions`)
             documents.push(document)
           } else unreadable.push(home)
@@ -452,6 +461,11 @@ export async function openLibrary(
         }
       }
       return { documents, unreadable }
+    },
+
+    async findDocument(documentId) {
+      const home = await homeOf(documentId)
+      return (await exists(home)) ? readDocument(home) : null
     },
 
     async describeDocument(document) {

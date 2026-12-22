@@ -27,6 +27,7 @@ const tracker = createHistoryTracker(library.store, {
 | ------------------------------- | ------------------------------------------------------------ |
 | `store`, `milestones`, `drafts` | What `createHistoryTracker` needs                            |
 | `listDocuments()`               | Every document, and where anything unreadable is             |
+| `findDocument(documentId)`      | One of them, or `null`                                       |
 | `describeDocument(document)`    | Sets the title and file extension of a saved document        |
 | `removeDocument(documentId)`    | Forgets a document and all its versions                      |
 | `addHistory(history)`           | Adds a document with its history; `document_exists` if there |

@@ -172,6 +172,8 @@ export function describeLibrary(
       expect(unreadable).toEqual([])
       expect(documents).toHaveLength(2)
       expect(documents).toContainEqual(lease)
+      expect(await library.findDocument('lease')).toEqual(lease)
+      expect(await library.findDocument('other')).toBeNull()
       await library.removeDocument('will')
       expect((await library.listDocuments()).documents).toEqual([lease])
       await expect(library.store.loadVersion('will')).rejects.toMatchObject({
