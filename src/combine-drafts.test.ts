@@ -807,3 +807,252 @@ describe('combining what a clause refers to', () => {
     expect(text[0]).toContain('Payment 3')
   })
 })
+
+describe('combining a clause Word moved with its notes and comments', () => {
+  const who = 'w:author="Dana" w:date="2026-01-01T00:00:00Z"'
+  const [start, end] = ['The buyer must pay the price ', ' of the invoice.']
+  const days = 'within thirty days'
+  type Clause = {
+    id?: string
+    words?: string
+    /** The numbers of the comments and the footnote on it. */
+    comments?: number[]
+    note?: number
+  }
+  const clause = (
+    { id = '1', words = days, comments = [], note }: Clause,
+    move?: 'moveFrom' | 'moveTo' | 'del',
+  ) => {
+    const t = (text: string) =>
+      move === 'del'
+        ? `<w:r><w:delText xml:space="preserve">${text}</w:delText></w:r>`
+        : run(text)
+    const said = [
+      t(start),
+      ...comments.map((it) => `<w:commentRangeStart w:id="${String(it)}"/>`),
+      t(words),
+      ...comments.map(
+        (it) =>
+          `<w:commentRangeEnd w:id="${String(it)}"/><w:r><w:commentReference w:id="${String(it)}"/></w:r>`,
+      ),
+      ...(note === undefined
+        ? []
+        : [`<w:r><w:footnoteReference w:id="${String(note)}"/></w:r>`]),
+      t(end),
+    ].join('')
+    const mark = move
+      ? `<w:pPr><w:rPr><w:${move} w:id="8${id}" ${who}/></w:rPr></w:pPr>`
+      : ''
+    const words_ = move
+      ? `<w:${move} w:id="9${id}" ${who}>${said}</w:${move}>`
+      : said
+    return `<w:p w14:paraId="${id.padStart(8, '0')}">${mark}${words_}</w:p>`
+  }
+  const [two, three, four] = [`2|${deliver}`, `3|${secret}`, `4|${notices}`]
+  const still = (it: Clause = {}) => clause(it) + ps(two, three, four)
+  const moved = (from: Clause = {}, to: Clause = {}) =>
+    clause(from, 'moveFrom') +
+    ps(two, three) +
+    clause({ id: '9', ...to }, 'moveTo') +
+    ps(four)
+  const movedLess = (from: Clause = {}, to: Clause = {}) =>
+    clause(from, 'moveFrom') +
+    ps(two) +
+    clause({ id: '7', ...to }, 'moveTo') +
+    ps(three, four)
+  const saysOf = (words: string) => `${start}${words}${end}`
+
+  /** What Word shows after accepting or rejecting every change. */
+  const after = (xml: string, keep: 'ins' | 'del') => {
+    const drop = keep === 'ins' ? 'del' : 'ins'
+    const lines: string[] = []
+    let open = ''
+    for (const [line] of xml.matchAll(/<w:p[ >].*?<\/w:p>/gsu)) {
+      const joins = new RegExp(`<w:rPr><w:${drop} [^>]*/>`, 'u').test(
+        /<w:pPr>.*?<\/w:pPr>/su.exec(line)?.[0] ?? '',
+      )
+      open += line
+        .replace(/<w:pPr>.*?<\/w:pPr>/su, '')
+        .replace(new RegExp(`<w:${drop} .*?</w:${drop}>`, 'gsu'), '')
+        .replace(/<w:commentReference w:id="(\d+)"\/>/gu, '<w:t>{c$1}</w:t>')
+        .replace(/<w:footnoteReference w:id="(\d+)"\/>/gu, '<w:t>{f$1}</w:t>')
+        .replace(/<w:(?:t|delText)(?: [^>]*)?>([^<]*)<[^>]*>/gu, '$1')
+        .replace(/<[^>]*>/gu, '')
+      if (joins) continue
+      lines.push(open)
+      open = ''
+    }
+    if (open) lines.push(open)
+    return lines
+  }
+  const comment = (id: number, text: string, author = 'Them') =>
+    `<w:comment w:id="${String(id)}" w:author="${author}" w:date="2026-01-01T00:00:00Z">${p(`|${text}`)}</w:comment>`
+  const theNote = (id: number, wrap?: 'ins' | 'del') => {
+    const text = ' See the Act.'
+    const said =
+      wrap === 'del'
+        ? `<w:r><w:delText xml:space="preserve">${text}</w:delText></w:r>`
+        : run(text)
+    return wrap
+      ? `<w:footnote w:id="${String(id)}"><w:p><w:pPr><w:rPr><w:${wrap} w:id="${String(id)}0" ${who}/></w:rPr></w:pPr><w:${wrap} w:id="${String(id)}1" ${who}>${said}</w:${wrap}></w:p></w:footnote>`
+      : `<w:footnote w:id="${String(id)}"><w:p>${said}</w:p></w:footnote>`
+  }
+
+  it('leaves the next clause alone when a move is undone', async () => {
+    const edited = still({ words: 'within sixty days' })
+    const { items } = await combine(still(), moved(), edited)
+    expect(items).toMatchObject([{ choice: null, undoesMove: true }])
+    const { xml } = await combine(still(), moved(), edited, {
+      [items[0]!.id]: 'draft',
+    })
+    const expected = [saysOf('within sixty days'), deliver, secret, notices]
+    expect(after(xml, 'ins')).toEqual(expected)
+    expect(after(xml, 'del')).toEqual(expected)
+  })
+
+  it('undoes a tracked deletion when the draft kept the clause', async () => {
+    const edited = still({ words: 'within sixty days' })
+    const deleted = clause({}, 'del') + ps(two, three, four)
+    const { items } = await combine(still(), deleted, edited)
+    expect(items).toMatchObject([{ choice: null }])
+    const { xml } = await combine(still(), deleted, edited, {
+      [items[0]!.id]: 'draft',
+    })
+    expect(after(xml, 'ins')[0]).toBe(saysOf('within sixty days'))
+    expect(after(xml, 'ins')).toHaveLength(4)
+  })
+
+  it('asks when both moved it to different places', async () => {
+    const asked = await combine(still(), movedLess(), moved())
+    expect(asked.items).toMatchObject([
+      { kind: 'moved', choice: null, bothChanged: true, undoesMove: false },
+    ])
+    for (const [choice, place] of [
+      ['current', 1],
+      ['draft', 2],
+    ] as const) {
+      const { xml } = await combine(still(), movedLess(), moved(), {
+        [asked.items[0]!.id]: choice,
+      })
+      expect(after(xml, 'ins').indexOf(saysOf(days))).toBe(place)
+      expect(after(xml, 'ins')).toHaveLength(4)
+      expect(after(xml, 'del')).toEqual([
+        saysOf(days),
+        deliver,
+        secret,
+        notices,
+      ])
+    }
+  })
+
+  it('does not ask when both moved it to the same place', async () => {
+    const theirs = moved().replaceAll('Dana', 'Sam')
+    const { items, xml } = await combine(still(), moved(), theirs)
+    expect(items).toEqual([])
+    expect(after(xml, 'ins')).toEqual([deliver, secret, saysOf(days), notices])
+  })
+
+  it('keeps a comment in both places, as Word does', async () => {
+    const from = await docx(still({ comments: [3] }), {
+      comments: comment(3, 'Which?'),
+    })
+    const theirs = await docx(moved({ comments: [7] }, { comments: [3] }), {
+      comments: comment(3, 'Which?') + comment(7, 'Which?'),
+    })
+    const taken = await combine(from, from, theirs)
+    expect(taken.items).toMatchObject([{ kind: 'moved', choice: 'draft' }])
+    expect(taken.commentsAdded).toBe(0)
+    expect(after(taken.xml, 'ins')[2]).toMatch(/days\{c\d+\} of/u)
+    expect(after(taken.xml, 'del')[0]).toMatch(/days\{c\d+\} of/u)
+    expect(taken.model!.comments.map(({ body }) => body)).toEqual([
+      'Which?',
+      'Which?',
+    ])
+    const left = await combine(from, from, theirs, {
+      [taken.items[0]!.id]: 'current',
+    })
+    expect(left.model!.comments).toHaveLength(1)
+    expect(after(left.xml, 'ins')[0]).toMatch(/days\{c3\} of/u)
+
+    const edited = await docx(
+      still({ comments: [3], words: 'within sixty days' }),
+      { comments: comment(3, 'Which?') },
+    )
+    const asked = await combine(from, theirs, edited)
+    const undone = await combine(from, theirs, edited, {
+      [asked.items[0]!.id]: 'draft',
+    })
+    expect(after(undone.xml, 'ins')[0]).toMatch(/sixty days\{c\d\} of/u)
+    expect(after(undone.xml, 'ins')).toHaveLength(4)
+  })
+
+  it('asks before a move loses a new comment', async () => {
+    const ours = await docx(still({ comments: [1] }), {
+      comments: comment(1, 'Email?', 'Us'),
+    })
+    const { items } = await combine(still(), ours, moved())
+    expect(items).toMatchObject([
+      { kind: 'moved', choice: null, losesComment: true },
+    ])
+  })
+
+  it('puts a new comment where the clause is now', async () => {
+    const theirs = await docx(still({ comments: [1] }), {
+      comments: comment(1, 'Hours or days?'),
+    })
+    const { items, xml, commentsAdded } = await combine(
+      still(),
+      moved(),
+      theirs,
+    )
+    expect(items).toEqual([])
+    expect(commentsAdded).toBe(1)
+    expect(after(xml, 'ins')[2]).toMatch(/days\{c\d+\} of/u)
+    // Turning down a move does not turn down the comment on it.
+    const commented = await docx(moved({}, { comments: [1] }), {
+      comments: comment(1, 'Hours or days?'),
+    })
+    const asked = await combine(still(), still(), commented)
+    const left = await combine(still(), still(), commented, {
+      [asked.items[0]!.id]: 'current',
+    })
+    expect(after(left.xml, 'ins')[0]).toMatch(/days\{c\d+\} of/u)
+  })
+
+  it('moves a footnote with its clause, and lists nothing else', async () => {
+    const from = await docx(still({ note: 1 }), { footnotes: theNote(1) })
+    const theirs = await docx(moved({ note: 1 }, { note: 2 }), {
+      footnotes: theNote(1, 'del') + theNote(2, 'ins'),
+    })
+    const { items, xml, bytes } = await combine(from, from, theirs)
+    expect(items).toMatchObject([{ kind: 'moved', choice: 'draft' }])
+    expect(items).toHaveLength(1)
+    const notes = await partOf(bytes!, 'footnotes')
+    const noteIn = (line: string) => {
+      const id = /\{f(\d+)\}/u.exec(line)?.[1]
+      return new RegExp(`<w:footnote w:id="${id!}".*?</w:footnote>`, 'su').exec(
+        notes,
+      )?.[0]
+    }
+    expect(noteIn(after(xml, 'ins')[2]!)).toContain('See the Act.')
+    expect(noteIn(after(xml, 'del')[0]!)).toContain('See the Act.')
+    expect(noteIn(after(xml, 'del')[0]!)).not.toContain('<w:ins ')
+
+    const edited = await docx(still({ note: 1, words: 'within sixty days' }), {
+      footnotes: theNote(1),
+    })
+    const asked = await combine(from, theirs, edited)
+    expect(asked.items).toHaveLength(1)
+    const undone = await combine(from, theirs, edited, {
+      [asked.items[0]!.id]: 'draft',
+    })
+    const line = after(undone.xml, 'ins')[0]!
+    const id = /\{f(\d+)\}/u.exec(line)![1]!
+    const kept = new RegExp(
+      `<w:footnote w:id="${id}".*?</w:footnote>`,
+      'su',
+    ).exec(await partOf(undone.bytes!, 'footnotes'))?.[0]
+    expect(kept).toContain('See the Act.')
+    expect(kept).not.toMatch(/<w:(?:ins|del) /u)
+  })
+})

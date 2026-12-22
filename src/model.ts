@@ -108,6 +108,8 @@ export type CombineItem = {
   /** Taking the draft's puts it back where it was before the current version
    * moved it. */
   readonly undoesMove: boolean
+  /** Taking the draft's loses a comment added in the current version. */
+  readonly losesComment: boolean
   /** Changed in both since the version they started from. */
   readonly bothChanged: boolean
   /** Both changed the same formatting, and the current version's is kept. */

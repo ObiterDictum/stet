@@ -1034,11 +1034,11 @@ A tracked move arrives as a tracked deletion and a tracked insertion, and is one
 item, so a clause is never kept in both places. If one side moved a clause with
 tracking and the other changed it, someone has to choose. `undoesMove` marks items
 where taking the draft's wording puts a clause back where it was before the
-current version moved it. The same applies to a clause one side split or joined
-and the other changed: it is one side or the other.
+current version moved it, and `losesComment` those where it would lose a comment
+added in the current version, which are never settled without asking.
 
-If a table's
-columns were changed on both sides, the table is chosen as a whole. The combined
+A clause one side split or joined and the other changed is also one side or the
+other. If a table's columns were changed on both sides, the table is chosen as a whole. The combined
 version is attributed to whoever saves it.
 
 ## 12. Explicit Refusal and Error Semantics
