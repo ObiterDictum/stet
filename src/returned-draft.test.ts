@@ -260,7 +260,7 @@ describe('returned draft: tracked and untracked changes', () => {
   })
 
   it('is never complete when a mark cannot be applied', async () => {
-    const badFormat = `<w:r><w:rPr><w:b/><w:rPrChange w:id="5" ${THEM}/></w:rPr><w:t>Bold</w:t></w:r>`
+    const badFormat = `<w:r><w:rPr><w:b/><w:rPrChange w:id="5" ${THEM}><w:unknown/></w:rPrChange></w:rPr><w:t>Bold</w:t></w:r>`
     const review = await reviewOf(
       await docx(TITLE, FEE),
       await docx(TITLE, FEE, para(badFormat, ins(' extra', 6))),
