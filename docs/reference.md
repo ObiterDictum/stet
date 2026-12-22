@@ -346,7 +346,8 @@ format-neutral model defined in `model.ts`:
 - `TrackedPart` reduces each non-story part to a `name` and an opaque canonical
   `signature`, so changed non-story parts are reported by name.
 
-A `DocumentFormat` is `{ id, read(bytes): Promise<TrackedDocument> }`. Format
+A `DocumentFormat` is `{ id, read(bytes): Promise<TrackedDocument> }`, with
+optional `readViews` and `combine` for returned drafts (section 11). Format
 readers throw `DocumentFormatError` when bytes cannot be read; the tracker maps
 that failure to the `invalid_package` refusal.
 
@@ -960,7 +961,8 @@ verified or when `listHistory` checks milestone receipts (`history_rewritten`).
 `tracker.reviewReturnedDraft({ documentId, bytes, baseVersionId? })` reviews a
 file sent back by someone else. It stores nothing. To keep the file, pass the
 same bytes to `saveVersion` with `review.base.versionId` as the base; that
-refuses with `stale_base_version` if newer versions exist.
+refuses with `stale_base_version` if newer versions exist. In that case, combine
+the two with `combineDraft`, described below.
 
 ### How untracked changes are found
 
@@ -996,6 +998,42 @@ untracked changes to direct formatting such as bold, automatic numbering, style
 definitions, images, or comments. Deleted table rows and merged cells are
 visible only through the text they hold.
 
+### Combining a draft with newer versions
+
+`tracker.combineDraft({ documentId, bytes, baseVersionId?, currentVersionId?, choices? })`
+brings what a returned draft changed into the latest version. It compares both
+with the version the draft was made from. It stores nothing: save the returned
+`bytes` with `saveVersion`, using `currentVersionId` as the base. History stays a
+single line, and the combined document is simply its next version.
+
+- `items` lists everything the draft changed that the latest version did not
+  already have. Each has the wording before, in the latest version, in the draft,
+  and with both changes where they fit together.
+- `options` says what can be chosen for an item: `current` keeps the latest
+  version, `draft` takes the draft, and `combined` has both changes.
+- `choice` is `null` where both changed the same or neighbouring words, or one
+  removed what the other changed. Someone has to decide those. Pass the answer in
+  `choices`, keyed by the item's `id`.
+- `undecided` counts them, and `bytes` is `null` until there are none.
+- `bothChanged` marks items changed on both sides. Changes that fit together can
+  still contradict each other, so show these to the user.
+
+Pass `currentVersionId` back when saving choices. If a newer version has been
+saved since, the call refuses with `stale_base_version` instead of applying them
+to a document the user has not seen. A document marked final is refused with
+`document_final`, and a format without `combine` with `unsupported_construct`.
+
+New footnotes, comments, pictures, links, and list numbering come over with the
+text that uses them. These do not:
+
+- page setup and section breaks (`sectionsLeftOut` counts the breaks)
+- changes to style definitions
+- comments the draft deleted or resolved
+
+A tracked move arrives as a tracked deletion and a tracked insertion. If a table's
+columns were changed on both sides, the table is chosen as a whole. The combined
+version is attributed to whoever saves it.
+
 ## 12. Explicit Refusal and Error Semantics
 
 `TrackerRefusal` contains a `TrackerRefusalCode`, non-empty `message`, and
@@ -1011,7 +1049,8 @@ optional message and context.
 - `document_not_found` — the document has no saved versions or cannot be loaded.
 - `version_not_found` — the requested version does not exist.
 - `stale_base_version` — a save's `baseVersionId` or a restore's
-  `expectedBaseVersionId` does not match the latest version.
+  `expectedBaseVersionId` does not match the latest version, or a newer version
+  was saved while a draft was being combined.
 - `invalid_lineage` — invalid chain structure, lineage mismatch, invalid restore
   provenance, or inconsistent store restore topology.
 - `invalid_package` — snapshot bytes are not a valid `.docx`/OOXML package or
