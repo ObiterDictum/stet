@@ -186,10 +186,15 @@ function storyText(story: TrackedStory): string {
   return story.paragraphs.map((paragraph) => paragraph.text).join('\n')
 }
 
+function isBlank(story: TrackedStory): boolean {
+  return storyText(story).trim() === ''
+}
+
 /**
  * Stories are compared by id, but editors rename header and footer parts on
- * save. Pairs each story with a base story of the same kind: same text first,
- * then same id, then order. Comments are discussion, not document text.
+ * save, and add blank ones. Pairs each story with a base story of the same kind:
+ * same text first, then same id, then order, leaving a blank one paired with
+ * one that has text until last. Comments are discussion, not document text.
  */
 function alignStories(
   base: TrackedDocument,
@@ -204,6 +209,9 @@ function alignStories(
       (story, candidate) =>
         story.id === candidate.id && storyText(story) === storyText(candidate),
       (story, candidate) => storyText(story) === storyText(candidate),
+      (story, candidate) =>
+        story.id === candidate.id && isBlank(story) === isBlank(candidate),
+      (story, candidate) => isBlank(story) === isBlank(candidate),
       (story, candidate) => story.id === candidate.id,
       () => true,
     ]
