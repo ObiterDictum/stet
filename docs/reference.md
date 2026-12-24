@@ -934,8 +934,13 @@ original view of the returned file with the original view of the version sent
 out. A difference between those two has no revision mark to account for it.
 
 Identical paragraphs are paired in order first, so repeated text and blank lines
-are not reported. Run boundaries, bookmarks, spelling markers, and other
-save-time residue are ignored.
+are not reported. Run boundaries, bookmarks, spelling markers, comment markers,
+blank headers and footers, and other save-time residue are ignored.
+
+Page numbers that Word calculates change as a document is laid out, so both
+views show the field's name in place of its value: `Page [PAGE] of [NUMPAGES]`.
+This covers `PAGE`, `NUMPAGES`, `SECTIONPAGES`, and `PAGEREF`. A page number
+typed over a field is still reported.
 
 ### Result
 

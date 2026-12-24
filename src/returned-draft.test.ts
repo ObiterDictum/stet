@@ -285,6 +285,221 @@ describe('returned draft: tracked and untracked changes', () => {
   })
 })
 
+const cell = (...content: string[]) =>
+  `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${content.join('')}</w:tc>`
+const row = (properties: string, ...cells: string[]) =>
+  `<w:tr>${properties}${cells.join('')}</w:tr>`
+const table = (...rows: string[]) =>
+  `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>${rows.join('')}</w:tbl>`
+
+const fieldMark = (type: 'begin' | 'separate' | 'end') =>
+  `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
+const fieldResult = (value: string) =>
+  `<w:r><w:rPr><w:noProof/></w:rPr><w:t>${value}</w:t></w:r>`
+const field = (code: string, result: string) =>
+  `${fieldMark('begin')}<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>${fieldMark('separate')}${result}${fieldMark('end')}`
+const simpleField = (code: string, result: string) =>
+  `<w:fldSimple w:instr=" ${code} ">${result}</w:fldSimple>`
+
+type Header = { type: 'default' | 'first' | 'even'; content: string }
+
+async function docxWithHeaders(...headers: Header[]): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(await docx(TITLE, FEE))
+  const edit = async (part: string, from: RegExp, to: string) => {
+    const xml = await zip.file(part)!.async('string')
+    expect(xml).toMatch(from)
+    zip.file(
+      part,
+      xml.replace(from, () => to),
+    )
+  }
+  const namespaces =
+    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+  headers.forEach(({ content }, index) => {
+    zip.file(
+      `word/header${String(index + 1)}.xml`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr ${namespaces}>${content}</w:hdr>`,
+    )
+  })
+  const each = (write: (header: Header, number: string) => string) =>
+    headers.map((header, index) => write(header, String(index + 1))).join('')
+  await edit(
+    '[Content_Types].xml',
+    /<\/Types>/u,
+    `${each((_, number) => `<Override PartName="/word/header${number}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>`)}</Types>`,
+  )
+  zip.file(
+    'word/_rels/document.xml.rels',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${each((_, number) => `<Relationship Id="rIdHeader${number}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header${number}.xml"/>`)}</Relationships>`,
+  )
+  await edit(
+    'word/document.xml',
+    /<w:sectPr\s*\/>/u,
+    `<w:sectPr xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${each(({ type }, number) => `<w:headerReference w:type="${type}" r:id="rIdHeader${number}"/>`)}</w:sectPr>`,
+  )
+  return zip.generateAsync({ type: 'uint8array' })
+}
+
+describe('returned draft: saved again by Word', () => {
+  it('ignores comments added or renumbered', async () => {
+    const text = 'The fee is ten pounds per month.'
+    const commented = (id: number) =>
+      para(
+        `<w:commentRangeStart w:id="${String(id)}"/>`,
+        run(text),
+        `<w:commentRangeEnd w:id="${String(id)}"/>`,
+        `<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="${String(id)}"/></w:r>`,
+      )
+    const added = await reviewOf(
+      await docx(TITLE, FEE),
+      await docx(TITLE, commented(0)),
+    )
+    expect(untracked(added)).toEqual([])
+    const renumbered = await reviewOf(
+      await docx(TITLE, commented(0)),
+      await docx(TITLE, commented(4)),
+    )
+    expect(untracked(renumbered)).toEqual([])
+  })
+
+  it('reads a tracked new table row, and text hidden in one', async () => {
+    const first = row('', cell(para(run('Rent'))), cell(para(run('Ten'))))
+    const rowMark = `<w:trPr><w:ins w:id="80" ${THEM}/></w:trPr>`
+    const returned = (amount: string) =>
+      docx(
+        TITLE,
+        table(
+          first,
+          row(
+            rowMark,
+            cell(para(mark('ins'), ins('Deposit', 81))),
+            cell(para(mark('ins'), amount)),
+          ),
+        ),
+        LAW,
+      )
+    const sent = await docx(TITLE, table(first), LAW)
+    const honest = await reviewOf(sent, await returned(ins('Twenty', 82)))
+    expect(honest.unresolved).toEqual([])
+    expect(honest.complete).toBe(true)
+    expect(untracked(honest)).toEqual([])
+    expect(honest.trackedChanges.map((change) => change.text)).toEqual([
+      '',
+      '',
+      'Deposit',
+      '',
+      'Twenty',
+    ])
+    const hidden = await reviewOf(sent, await returned(run('Twenty')))
+    expect(hidden.complete).toBe(true)
+    expect(JSON.stringify(untracked(hidden))).toContain('Twenty')
+  })
+
+  it('matches an edited header past the blank ones Word adds', async () => {
+    const review = await reviewOf(
+      await docxWithHeaders({
+        type: 'default',
+        content: para(run('Draft for discussion')),
+      }),
+      await docxWithHeaders(
+        { type: 'even', content: para() },
+        { type: 'default', content: para(run('Draft for signature')) },
+        { type: 'first', content: para() },
+      ),
+    )
+    expect(untracked(review)).toEqual([
+      ['modified', 'Draft for discussion', 'Draft for signature'],
+    ])
+  })
+
+  it('still reports a header that was emptied', async () => {
+    const review = await reviewOf(
+      await docxWithHeaders({
+        type: 'default',
+        content: para(run('Draft for discussion')),
+      }),
+      await docxWithHeaders({ type: 'default', content: para() }),
+    )
+    expect(untracked(review)).toEqual([['removed', 'Draft for discussion', '']])
+  })
+
+  it.each(['PAGE', 'NUMPAGES', 'SECTIONPAGES', 'PAGEREF _Ref1 \\h'])(
+    'ignores a new value of the page field %s',
+    async (code) => {
+      const page = (content: string) => para(run('Page '), content, run('.'))
+      const saved = [
+        field(code, '<w:r><w:t xml:space="preserve"></w:t></w:r>'),
+        field(code, run('1')),
+        field(code, fieldResult('12')),
+        simpleField(code, run('1')),
+        simpleField(code, fieldResult('12')),
+      ]
+      for (const before of saved) {
+        for (const after of saved) {
+          const review = await reviewOf(
+            await docx(TITLE, page(before)),
+            await docx(TITLE, page(after)),
+          )
+          expect(untracked(review)).toEqual([])
+        }
+      }
+    },
+  )
+
+  it('ignores a new page number in a header', async () => {
+    const header = (value: string) =>
+      docxWithHeaders({
+        type: 'default',
+        content: para(run('Page '), field('PAGE', run(value))),
+      })
+    const review = await reviewOf(await header('1'), await header('2'))
+    expect(untracked(review)).toEqual([])
+  })
+
+  it('ignores a page number recalculated with tracking on', async () => {
+    const review = await reviewOf(
+      await docx(TITLE, para(run('Page '), field('PAGE', run('1')))),
+      await docx(
+        TITLE,
+        para(run('Page '), field('PAGE', `${del('3')}${ins('4')}`)),
+      ),
+    )
+    expect(review.complete).toBe(true)
+    expect(untracked(review)).toEqual([])
+  })
+
+  it('reports a page field typed over, and other fields', async () => {
+    const page = (...content: string[]) =>
+      docx(TITLE, para(run('Page '), ...content))
+    const typed = await reviewOf(
+      await page(field('PAGE', run('1'))),
+      await page(run('1')),
+    )
+    expect(untracked(typed)).toEqual([['modified', 'Page [PAGE]', 'Page 1']])
+    const amount = await reviewOf(
+      await page(field('REF fee', run('10'))),
+      await page(field('REF fee', run('20'))),
+    )
+    expect(untracked(amount)).toEqual([['modified', 'Page 10', 'Page 20']])
+  })
+
+  it('does not report a page field deleted with tracking on', async () => {
+    const deleted = field('PAGE', run('1'))
+      .replaceAll('w:instrText', 'w:delInstrText')
+      .replaceAll('w:t>', 'w:delText>')
+      .replaceAll('w:t ', 'w:delText ')
+    const review = await reviewOf(
+      await docx(TITLE, para(run('Page '), field('PAGE', run('2')))),
+      await docx(
+        TITLE,
+        para(run('Page '), `<w:del w:id="3" ${THEM}>${deleted}</w:del>`),
+      ),
+    )
+    expect(review.complete).toBe(true)
+    expect(untracked(review)).toEqual([])
+  })
+})
+
 describe('returned draft: the version it came from', () => {
   const v1 = () => docx(TITLE, FEE)
   const v2 = () => docx(TITLE, FEE, TERM)

@@ -16,6 +16,7 @@ import type {
 } from '../../model'
 import { toTrackedParts, toTrackedRevision, toTrackedStory } from './convert'
 import { isOoxmlError } from './ooxml-error'
+import { namePageFields } from './page-fields'
 
 type Decision = 'accept' | 'reject'
 type ChangeNode =
@@ -23,7 +24,8 @@ type ChangeNode =
 
 /**
  * An inserted paragraph or row mark. Rejecting one only drops the mark, so
- * paragraph marks are joined below and row marks are reported as unresolved.
+ * paragraph marks are joined below. A row mark holds no text, and the text in
+ * the row has marks of its own.
  */
 function isInsertedStructure(node: ChangeNode, action: Decision): boolean {
   return (
@@ -70,7 +72,10 @@ async function resolveMarks(
       )
       .slice(skipped, skipped + batchSize)
       .map((node) => node.wire.id)
-    if (ids.length === 0) return document
+    if (ids.length === 0) {
+      const named = namePageFields(current)
+      return named === current ? document : parseDocx(named)
+    }
     if (applyDecisions(document, ids, action)) {
       const next = await serialiseDocx(document)
       document = await parseDocx(next)
@@ -85,7 +90,7 @@ async function resolveMarks(
 }
 
 const SAVE_NOISE =
-  /<w:(?:proofErr|lastRenderedPageBreak|bookmarkStart|bookmarkEnd)\b[^>]*\/>|<w:(rPr|pPr)\s*(?:\/>|>\s*<\/w:\1>)|\sw:rsid\w*="[^"]*"/gu
+  /<w:(?:proofErr|noProof|lastRenderedPageBreak|bookmarkStart|bookmarkEnd|commentRangeStart|commentRangeEnd)\b[^>]*\/>|<w:(rPr|pPr)\s*(?:\/>|>\s*<\/w:\1>)|\sw:rsid\w*="[^"]*"/gu
 
 /** Repeats because removing an inner element can leave its parent empty. */
 function stripSaveNoise(fragment: string): string {
@@ -150,11 +155,8 @@ async function readView(bytes: Uint8Array, action: Decision) {
   const joined = new Set<string>()
   const unresolved: TrackedRevision[] = []
   for (const node of document.trackedChanges.values()) {
-    if (
-      isInsertedStructure(node, action) &&
-      node.wire.paragraphId !== undefined
-    ) {
-      joined.add(node.wire.paragraphId)
+    if (isInsertedStructure(node, action)) {
+      if (node.wire.paragraphId !== undefined) joined.add(node.wire.paragraphId)
     } else {
       unresolved.push(toTrackedRevision(node.wire))
     }
